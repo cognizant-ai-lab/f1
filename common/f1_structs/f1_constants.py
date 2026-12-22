@@ -48,6 +48,8 @@ TEAM_NAMES: dict[int, str] = {
 }
 
 TEAM_ABBREVIATIONS: dict[int, str] = {
+    476: "MER", 477: "FER", 478: "RBR", 479: "WIL", 480: "AMR",
+    481: "ALP", 482: "RB", 483: "HAA", 484: "MCL", 485: "AUD", 486: "CAD",
     0: "MER",
     1: "FER",
     2: "RBR",
@@ -301,6 +303,7 @@ TRACK_NAMES: dict[int, str] = {
     39: "Silverstone (Reverse)",
     40: "Austria (Reverse)",
     41: "Zandvoort (Reverse)",
+    42: "Madrid",
 }
 
 # ---------------------------------------------------------------------------

@@ -118,4 +118,15 @@ EVENT_COLLISION = {
     "vehicle2Idx": "B",                     # uint8  - Vehicle index of the second vehicle involved in the collision
 }
 
-# PacketEventData: PACKET_HEADER + PACKET_EVENT_CODE + EventDataDetails (union, interpret per event type)
+EVENT_DETAILS = {
+    "BUTN": EVENT_BUTTONS,
+    "COLL": EVENT_COLLISION,
+    "FLBK": EVENT_FLASHBACK,
+    "FTLP": EVENT_FASTEST_LAP,
+    "OVTK": EVENT_OVERTAKE,
+    "PENA": EVENT_PENALTY,
+    "RTMT": EVENT_RETIREMENT,
+    "SCAR": EVENT_SAFETY_CAR,
+}
+
+EVENT_COLLISION_2026 = {**EVENT_COLLISION, "severity": "B"}

@@ -34,7 +34,7 @@ TRACK_NAMES_SHORT: dict[int, str] = {
     16: "BRAZILIAN GP", 17: "AUSTRIAN GP", 19: "MEXICAN GP",
     20: "AZERBAIJAN GP", 26: "DUTCH GP",
     27: "EMILIA ROMAGNA GP", 29: "SAUDI ARABIAN GP", 30: "MIAMI GP",
-    31: "LAS VEGAS GP", 32: "QATAR GP",
+    31: "LAS VEGAS GP", 32: "QATAR GP", 42: "MADRID GP",
 }
 
 WEATHER_LABELS: dict[int, str] = {
@@ -223,7 +223,7 @@ class TelemetryStateAdapter:
 
         brake_temps = t.get("m_brakesTemperature", [0] * 4)
 
-        return {
+        aero = {
             "speed": t.get("m_speed", 0),
             "drs": bool(t.get("m_drs", 0)),
             "drsAllowed": bool(s.get("m_drsAllowed", 0)),
@@ -246,6 +246,22 @@ class TelemetryStateAdapter:
             "brakeTempRL": brake_temps[0],
             "brakeTempRR": brake_temps[1],
         }
+        extra = self._player_car(16, "m_carTelemetry2Data")
+        extra_header = self._state.get(16, {})
+        if (
+            extra.get("m_2026Regulations")
+            and self._state.get(6, {}).get("m_packetFormat") == 2026
+            and extra_header.get("m_sessionUID") == self._state[6].get("m_sessionUID")
+        ):
+            aero.update(
+                activeAeroMode="STRAIGHT" if extra["m_activeAeroMode"] else "CORNER",
+                activeAeroAvailable=bool(extra["m_activeAeroAvailable"]),
+                activeAeroActivationDistance=extra["m_activeAeroActivationDistance"],
+                overtakeAvailable=bool(extra["m_overtakeAvailable"]),
+                overtakeActive=bool(extra["m_overtakeActive"]),
+                overtakeActivationDistance=extra["m_overtakeActivationDistance"],
+            )
+        return aero
 
     # -- Session --------------------------------------------------------------
 

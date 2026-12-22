@@ -91,8 +91,7 @@ PACKET_LAYOUTS: dict[int, list[Segment]] = {
     ],
 
     # 3 — Event (45 bytes)
-    # Note: Event details are a union — only the event code is decoded here.
-    # The caller should interpret the remaining bytes based on the event code.
+    # PacketDecoder selects the event details layout after reading the code.
     3: [
         Segment("header", PACKET_HEADER, merge=True),
         Segment("event", PACKET_EVENT_CODE, merge=True),
@@ -181,3 +180,80 @@ PACKET_LAYOUTS: dict[int, list[Segment]] = {
         Segment("lap_positions", PACKET_LAP_POSITIONS_DATA, merge=True),
     ],
 }
+
+# F1 25: 2026 Season Pack UDP structures (EA).
+CAR_STATUS_2026 = {}
+for field, encoding in CAR_STATUS_DATA.items():
+    if field == "m_ersDeployedThisLap":
+        CAR_STATUS_2026["m_ersHarvestLimitPerLap"] = "f"
+    CAR_STATUS_2026[field] = encoding
+
+CAR_TELEMETRY_2 = {
+    "m_activeAeroMode": "B",
+    "m_activeAeroAvailable": "B",
+    "m_activeAeroActivationDistance": "H",
+    "m_overtakeAvailable": "B",
+    "m_overtakeActive": "B",
+    "m_overtakeActivationDistance": "H",
+    "m_2026Regulations": "B",
+    "m_drivingWrongWay": "B",
+}
+AERO_ZONE = {"m_zoneStart": "f", "m_zoneEnd": "f"}
+
+FIELDS_2026 = {
+    "m_carMotionData": {
+        **CAR_MOTION_DATA,
+        "m_gForceLateral": "h",
+        "m_gForceLongitudinal": "h",
+        "m_gForceVertical": "h",
+    },
+    "m_participants": {
+        **PARTICIPANT_DATA,
+        "m_driverId": "H",
+        "m_networkId": "H",
+        "m_teamId": "H",
+    },
+    "m_carTelemetryData": {**CAR_TELEMETRY_DATA, "m_engineTemperature": "B"},
+    "m_carStatusData": CAR_STATUS_2026,
+    "m_lobbyPlayers": {**LOBBY_INFO_DATA, "m_teamId": "H"},
+    "lap_positions": {**PACKET_LAP_POSITIONS_DATA, "m_positionForVehicleIdx": "1200B"},
+}
+TIME_TRIAL_DATA_2026 = {**TIME_TRIAL_DATA_SET, "m_teamId": "H"}
+FIELDS_2026.update(dict.fromkeys(
+    ("m_playerSessionBestDataSet", "m_personalBestDataSet", "m_rivalDataSet"),
+    TIME_TRIAL_DATA_2026,
+))
+
+PACKET_LAYOUTS_2026 = {
+    packet_id: [
+        Segment(
+            segment.name,
+            FIELDS_2026.get(segment.name, segment.fields),
+            24 if segment.count == 22 else segment.count,
+            segment.merge,
+        )
+        for segment in layout
+    ]
+    for packet_id, layout in PACKET_LAYOUTS.items()
+}
+
+PACKET_LAYOUTS_2026[1] += [
+    Segment("active_aero", {"m_activeAeroTrackStatus": "B", "m_numActiveAeroZonesFull": "B"}, merge=True),
+    Segment("m_activeAeroZonesFull", AERO_ZONE, count=8),
+    Segment("partial_aero", {"m_numActiveAeroZonesPartial": "B"}, merge=True),
+    Segment("m_activeAeroZonesPartial", AERO_ZONE, count=8),
+    Segment("drs_zones", {"m_numDRSZones": "B"}, merge=True),
+    Segment("m_drsZones", AERO_ZONE, count=4),
+    Segment("assists", {
+        "m_startReactionTime": "f",
+        "m_antiLockBrakesAssist": "B",
+        "m_tractionControlAssist": "B",
+        "m_dynamicRacingLineHiVis": "B",
+        "m_dynamicRacingLineColourBlind": "B",
+        "m_recurringRewindPrompt": "B",
+    }, merge=True),
+]
+PACKET_LAYOUTS_2026[16] = [
+    Segment("header", PACKET_HEADER, merge=True),
+    Segment("m_carTelemetry2Data", CAR_TELEMETRY_2, count=24),
+]

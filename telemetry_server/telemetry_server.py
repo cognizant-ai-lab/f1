@@ -110,7 +110,7 @@ class TelemetryServer:
         self.state[packet_id] = decoded
         if packet_id == 11:
             car_idx = decoded.get("m_carIdx", -1)
-            if 0 <= car_idx < 22:
+            if 0 <= car_idx < (24 if decoded.get("m_packetFormat") == 2026 else 22):
                 self.session_histories[car_idx] = decoded
 
     @staticmethod

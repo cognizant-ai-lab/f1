@@ -113,7 +113,7 @@ class TelemetryInput:
                 pkt11 = server.state.get(11)
                 if pkt11:
                     car_idx = pkt11.get("m_carIdx", -1)
-                    if 0 <= car_idx < 22:
+                    if 0 <= car_idx < (24 if pkt11.get("m_packetFormat") == 2026 else 22):
                         server.session_histories[car_idx] = pkt11
 
                 # Detect new session

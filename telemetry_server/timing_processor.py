@@ -4,7 +4,6 @@ from common.f1_structs.f1_constants import DRIVER_ABBREVIATIONS
 from common.f1_structs.f1_constants import TEAM_ABBREVIATIONS
 from common.f1_structs.f1_constants import VISUAL_TYRE_COMPOUND
 
-NUM_CARS = 22
 RACE_SESSION_TYPES = {10, 11, 12, 15, 17}  # RACE, RACE 2, RACE 3, RACE SHORT, SPRINT
 
 
@@ -90,26 +89,27 @@ class TimingProcessor:
         """
         if session_type not in RACE_SESSION_TYPES and session_histories:
             return self._get_practice_quali_standings(player_idx, state, session_histories)
-        return self._get_race_standings(player_idx, state)
+        return self.get_race_standings(player_idx, state)
 
-    def _get_race_standings(self, player_idx: int, state: dict[int, dict]) -> list[dict]:
+    def get_race_standings(self, player_idx: int, state: dict[int, dict]) -> list[dict]:
         """Build race standings from packet 2 (lap data) and packet 4 (participants)."""
         lap_pkt = state.get(2, {})
         lap_cars = lap_pkt.get("m_lapData", [])
         parts_pkt = state.get(4, {})
-        parts_cars = parts_pkt.get("m_participants", [])
         status_pkt = state.get(7, {})
-        status_cars = status_pkt.get("m_carStatusData", [])
+        lap_session = lap_pkt.get("m_sessionUID")
+        parts_cars = parts_pkt.get("m_participants", []) if parts_pkt.get("m_sessionUID") == lap_session else []
+        status_cars = status_pkt.get("m_carStatusData", []) if status_pkt.get("m_sessionUID") == lap_session else []
 
         standings = []
-        for i in range(min(len(lap_cars), NUM_CARS)):
+        for i in range(len(lap_cars)):
             car = lap_cars[i]
             part = parts_cars[i] if i < len(parts_cars) else {}
             status_car = status_cars[i] if i < len(status_cars) else {}
 
             position = car.get("m_carPosition", 0)
             result_status = car.get("m_resultStatus", 0)
-            if position == 0 or result_status == 0:
+            if not 1 <= position <= len(lap_cars) or result_status < 2:
                 continue
 
             driver_id = part.get("m_driverId", 255)
@@ -132,6 +132,7 @@ class TimingProcessor:
 
             standings.append({
                 "position": position,
+                "carIndex": i,
                 "abbreviation": abbrev,
                 "teamId": team_id,
                 "teamAbbreviation": TEAM_ABBREVIATIONS.get(team_id, ""),
@@ -160,7 +161,7 @@ class TimingProcessor:
         status_cars = status_pkt.get("m_carStatusData", [])
 
         entries = []
-        for i in range(min(len(lap_cars), NUM_CARS)):
+        for i in range(len(lap_cars)):
             car = lap_cars[i]
             part = parts_cars[i] if i < len(parts_cars) else {}
             status_car = status_cars[i] if i < len(status_cars) else {}
@@ -204,6 +205,8 @@ class TimingProcessor:
         prev_ms = leader_ms
         for pos, entry in enumerate(entries, start=1):
             gap_to_leader = entry["bestLapMs"] - leader_ms if pos > 1 else 0
+            gap_to_front = entry["bestLapMs"] - prev_ms if pos > 1 else 0
+            prev_ms = entry["bestLapMs"]
 
             standings.append({
                 "position": pos,
@@ -211,7 +214,7 @@ class TimingProcessor:
                 "teamId": entry["teamId"],
                 "teamAbbreviation": entry["teamAbbreviation"],
                 "gapToLeaderMs": gap_to_leader,
-                "gapToFrontMs": gap_to_leader,
+                "gapToFrontMs": gap_to_front,
                 "currentLap": entry["currentLap"],
                 "isPlayer": entry["isPlayer"],
                 "driverStatus": entry["driverStatus"],
