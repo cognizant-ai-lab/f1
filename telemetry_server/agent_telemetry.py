@@ -1,13 +1,10 @@
 """Bounded, role-specific history for the simulator's in-process agent tools."""
 
-import json
 from collections import deque
 from functools import partial
 from math import isfinite
 from threading import Lock
 from time import monotonic
-
-from neuro_san.interfaces.coded_tool import CodedTool
 
 from telemetry_server.alerts.alert_constants import BRAKE_TEMPS
 from telemetry_server.alerts.alert_constants import DAMAGE_PARTS
@@ -30,13 +27,14 @@ _ENGINEER_PREFIXES = (
 )
 
 
-def _fields(values: dict, keys: tuple[str, ...]) -> dict:
-    return {key: value for key in keys if (value := values.get(key)) is not None
-            and (not isinstance(value, float) or isfinite(value))}
-
-
 class AgentTelemetryHistory:
     """Keep one sample per second, plus the alerts routed to each agent."""
+
+    @staticmethod
+    def _fields(values: dict, keys: tuple[str, ...]) -> dict:
+        """Keep finite fields that the simulator supplied."""
+        return {key: value for key in keys if (value := values.get(key)) is not None
+                and (not isinstance(value, float) or isfinite(value))}
 
     def __init__(self, clock=monotonic):
         self._clock = clock
@@ -129,39 +127,39 @@ class AgentTelemetryHistory:
             car_status = self._fresh_packet(state, 7, reference)
             car_damage = self._fresh_packet(state, 10, reference)
             lap_packet = self._fresh_packet(state, 2, reference)
-            damage = _fields(aero, _BRAKE_FIELDS)
+            damage = self._fields(aero, _BRAKE_FIELDS)
             tyre_values = {
                 f"{wheel}.{field}": value
                 for wheel in TYRE_WHEELS
-                for field, value in _fields(tyres.get(wheel, {}), ("surfaceTemp", "pressure")).items()
+                for field, value in self._fields(tyres.get(wheel, {}), ("surfaceTemp", "pressure")).items()
             }
-            power = _fields(power_unit, ("engineTemp",))
+            power = self._fields(power_unit, ("engineTemp",))
             strategy = {}
             race = {}
             if lap_packet:
-                race = _fields(lap, ("currentLap", "carPosition", "lastLapTimeMs", "currentLapTimeMs"))
+                race = self._fields(lap, ("currentLap", "carPosition", "lastLapTimeMs", "currentLapTimeMs"))
                 race.update({
                     "cornerCuttingWarnings": lap_packet.get("m_cornerCuttingWarnings"),
                     "penaltySeconds": lap_packet.get("m_penalties"),
                     "currentLapInvalid": (bool(lap_packet.get("m_currentLapInvalid"))
                                           if "m_currentLapInvalid" in lap_packet else None),
                 })
-                strategy = _fields(race, ("currentLap", "carPosition", "cornerCuttingWarnings",
+                strategy = self._fields(race, ("currentLap", "carPosition", "cornerCuttingWarnings",
                                           "penaltySeconds", "currentLapInvalid"))
             if session and "m_totalLaps" in session:
                 strategy["totalLaps"] = session["m_totalLaps"]
                 race["totalLaps"] = session["m_totalLaps"]
             if car_status:
                 if "m_ersStoreEnergy" in car_status:
-                    power.update(_fields(power_unit, ("batteryPct",)))
+                    power.update(self._fields(power_unit, ("batteryPct",)))
                 tyre_values.update(compound=compounds[0], compoundVisual=compounds[1],
                                    tyresAgeLaps=car_status.get("m_tyresAgeLaps"))
                 strategy["compoundVisual"] = compounds[1]
             if car_damage:
-                damage.update(_fields(aero, _DAMAGE_FIELDS))
-                power.update(_fields(power_unit, _ENGINE_DAMAGE_FIELDS))
+                damage.update(self._fields(aero, _DAMAGE_FIELDS))
+                power.update(self._fields(power_unit, _ENGINE_DAMAGE_FIELDS))
                 for wheel in TYRE_WHEELS:
-                    for field, value in _fields(tyres.get(wheel, {}), ("wear", "damage", "blisters")).items():
+                    for field, value in self._fields(tyres.get(wheel, {}), ("wear", "damage", "blisters")).items():
                         tyre_values[f"{wheel}.{field}"] = value
 
             snapshots = {
@@ -207,16 +205,3 @@ class AgentTelemetryHistory:
         result.update(status="available", columns=["ageSeconds", "sessionTimeSeconds", "location", *columns],
                       samples=samples, reports=reports)
         return result
-
-
-class RecentTelemetryTool(CodedTool):
-    """Neuro SAN tool whose reader is supplied by the local agent dispatcher."""
-
-    async def async_invoke(self, args: dict, sly_data: dict) -> str:
-        reader = (sly_data or {}).get(TELEMETRY_READER_KEY)
-        seconds = (args or {}).get("seconds")
-        if type(seconds) is not int:
-            seconds = DEFAULT_WINDOW_SECONDS
-        seconds = min(MAX_WINDOW_SECONDS, max(1, seconds))
-        result = reader(seconds) if callable(reader) else {"status": "unavailable", "windowSeconds": seconds}
-        return json.dumps(result, separators=(",", ":"), ensure_ascii=False)
