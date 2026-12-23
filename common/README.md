@@ -32,10 +32,9 @@ python -m common.f1_capture --live --no-capture
 ```
 
 Capture files are written to `data/` by default. Use `--output <dir>` to change.
-Captures in UDP format 2025 use the prefix `f125_`. Captures in format 2026 use `f126_`.
+Captures in UDP format 2025 use the prefix `f1_25_`. Captures in format 2026 use `f1_26_`.
 Each session uses a separate file with the track, session type, and timestamp when available.
-Replay also accepts older `f1_25_` capture filenames. The standalone `lap_logger.py` script uses
-`f1_25_laps_*.csv` for its separate CSV output.
+The standalone `lap_logger.py` script uses `f1_25_laps_*.csv` for its separate CSV output.
 
 ## Replay
 

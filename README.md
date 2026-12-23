@@ -122,16 +122,16 @@ You can also download them manually from the GitHub releases page and place them
 
 ### Replaying telemetry
 
-Replace the example path with your capture file. Replay also accepts older `f1_25_` capture filenames.
+Replace the example path with your capture file.
 
 Use `--replay` to play back a captured `.f1bin` file. The web app receives the data as if it were live:
 ```shell
-python -m telemetry_server --replay data/f126_capture.f1bin
+python -m telemetry_server --replay data/f1_26_capture.f1bin
 ```
 
 Add `--speed` to fast-forward the replay:
 ```shell
-python -m telemetry_server --replay data/f126_capture.f1bin --speed 10x
+python -m telemetry_server --replay data/f1_26_capture.f1bin --speed 10x
 ```
 
 ### Telemetry-only mode
@@ -143,7 +143,7 @@ python -m telemetry_server --no-agents
 
 It can be combined with `--replay`:
 ```shell
-python -m telemetry_server --no-agents --replay data/f126_capture.f1bin --speed 10x
+python -m telemetry_server --no-agents --replay data/f1_26_capture.f1bin --speed 10x
 ```
 
 ## Reinforcement Learning

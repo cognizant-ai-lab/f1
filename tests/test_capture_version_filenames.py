@@ -31,13 +31,13 @@ class TestCaptureVersionFilenames(unittest.TestCase):
                 session.close()
             files = sorted(output.glob("*.f1bin"))
             self.assertEqual(len(files), 3)
-            self.assertEqual(sum(path.name.startswith("f125_") for path in files), 2)
-            self.assertEqual(sum(path.name.startswith("f126_") for path in files), 1)
+            self.assertEqual(sum(path.name.startswith("f1_25_") for path in files), 2)
+            self.assertEqual(sum(path.name.startswith("f1_26_") for path in files), 1)
             for path in files:
                 frames = list(BinaryReader(path))
                 self.assertEqual(len(frames), 1)
                 self.assertEqual(struct.unpack_from("<H", frames[0][1])[0],
-                                 2025 if path.name.startswith("f125_") else 2026)
+                                 2025 if path.name.startswith("f1_25_") else 2026)
 
 
 if __name__ == "__main__":

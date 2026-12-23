@@ -12,6 +12,7 @@ JSON frames with the latest telemetry state.
 
 import argparse
 import asyncio
+import logging
 import os
 
 from common.f1_structs.f1_constants import MAX_CARS_2025
@@ -187,6 +188,7 @@ async def main() -> None:
     if args.speed != "1x" and not args.replay:
         parser.error("--speed can only be used with --replay")
 
+    logging.basicConfig(level=logging.INFO)
     server = TelemetryServer()
     await server.run(args)
 

@@ -202,8 +202,8 @@ class CaptureSession:
     def _capture_prefix(self) -> str:
         """Identify captures using the UDP packet format, not a hard-coded game."""
         if self._current_packet_format in (2025, 2026):
-            return f"f1{self._current_packet_format % 100:02d}"
-        return "f1unknown"
+            return f"f1_{self._current_packet_format % 100:02d}"
+        return "f1_unknown"
 
     def _available_path(self, stem: str) -> Path:
         """Keep separate sessions started within the same second from overwriting."""
