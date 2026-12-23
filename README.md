@@ -99,7 +99,7 @@ python -m telemetry_server
 ```
 
 > ⚠️ **Warning:** The F1 game must be configured to send telemetry to this server's IP address on UDP port 20777. In the game, go to **Settings → Telemetry Settings** and set the **IP Address** and **Port** to match the machine running the telemetry server.
-> Make sure **UDP Format** is set to **2026** for the full telemetry experience.
+> Set **UDP Format** to **2026** to receive 2026 Season Pack telemetry, including Active Aero and Overtake data.
 
 ### Capturing telemetry
 
