@@ -86,7 +86,7 @@ Use these tools to check current information before answering:
     ${recent_telemetry_tool},
     {
         name = "live_leaderboard"
-        class = "telemetry_server.race_tools.LiveLeaderboardTool"
+        class = "telemetry_server.live_leaderboard_tool.LiveLeaderboardTool"
         function {
             description = "Read the current in-game standings and fastest reported valid lap."
             parameters {
@@ -100,7 +100,7 @@ Use these tools to check current information before answering:
     },
     {
         name = "race_info"
-        class = "telemetry_server.race_tools.RaceTelemetryTool"
+        class = "telemetry_server.race_telemetry_tool.RaceTelemetryTool"
         function {
             description = "Read current race information or a configured wheel binding."
             parameters {
@@ -118,7 +118,7 @@ Use these tools to check current information before answering:
     },
     {
         name = "deployment_info"
-        class = "telemetry_server.race_tools.RaceTelemetryTool"
+        class = "telemetry_server.race_telemetry_tool.RaceTelemetryTool"
         function {
             description = "Check DRS, Overtake or flags. Wheel controls require a configured profile."
             parameters {

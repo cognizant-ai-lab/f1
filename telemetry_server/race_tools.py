@@ -1,49 +1,16 @@
 """Read-only race strategist lookups for the current UDP session."""
 
-import asyncio
-import json
 from collections import deque
 from time import monotonic
 
 from common.f1_structs.f1_constants import DRIVER_NAMES
 from common.f1_structs.f1_constants import PENALTY_TYPE_NAMES
-from neuro_san.interfaces.coded_tool import CodedTool
 
 from telemetry_server.timing_processor import TimingProcessor
-from telemetry_server.wheel_controls import answer_wheel_question
+from telemetry_server.wheel_controls import WheelControls
 
 LIVE_LEADERBOARD_KEY = "f1_live_leaderboard"
 RACE_LOOKUP_KEY = "f1_race_lookup"
-
-
-class LiveLeaderboardTool(CodedTool):
-    """Read current race standings from the simulator."""
-
-    async def async_invoke(self, args: dict, sly_data: dict) -> str:
-        read = (sly_data or {}).get(LIVE_LEADERBOARD_KEY)
-        if not callable(read):
-            return json.dumps({"status": "unavailable"})
-
-        result = await asyncio.wrap_future(read())
-        position = (args or {}).get("position")
-        if result["status"] == "ok" and position:
-            entries = [car for car in result["standings"] if car["position"] == position]
-            if not entries:
-                return json.dumps({"status": "position_unavailable", "position": position})
-            result["standings"] = entries
-        return json.dumps(result, ensure_ascii=False)
-
-
-class RaceTelemetryTool(CodedTool):
-    """Read a telemetry or wheel topic available to the calling agent."""
-
-    async def async_invoke(self, args: dict, sly_data: dict) -> str:
-        read = (sly_data or {}).get(RACE_LOOKUP_KEY)
-        if not callable(read):
-            return json.dumps({"status": "unavailable"})
-        args = args or {}
-        result = await asyncio.wrap_future(read(args.get("topic", ""), args.get("question", "")))
-        return json.dumps(result, ensure_ascii=False)
 
 
 class RaceTools:
@@ -275,7 +242,7 @@ class RaceTools:
     def lookup(self, topic: str, question: str) -> str | None:
         """Read a specific telemetry or wheel topic."""
         if topic == "wheel":
-            return answer_wheel_question(question)
+            return WheelControls.answer(question)
         if topic in self.TELEMETRY_TOPICS:
             return getattr(self, f"_answer_{topic}")(question.lower().replace("’", "'"))
         return None
@@ -376,7 +343,7 @@ class RaceTools:
         )
 
     def _answer_aero_control(self, _question):
-        return answer_wheel_question("straight mode") or "The aero button mapping is unavailable."
+        return WheelControls.answer("straight mode") or "The aero button mapping is unavailable."
 
     def _answer_aero_change(self, _question):
         if self._car(16, "m_carTelemetry2Data").get("m_2026Regulations") != 1 or not self._aero_drop:
@@ -390,7 +357,7 @@ class RaceTools:
         return "Straight Mode dropped. The telemetry doesn’t confirm why."
 
     def _answer_overtake_control(self, _question):
-        return answer_wheel_question("overtake") or "The Overtake button mapping is unavailable."
+        return WheelControls.answer("overtake") or "The Overtake button mapping is unavailable."
 
     def _answer_overtake(self, _question):
         extra = self._car(16, "m_carTelemetry2Data")
