@@ -56,7 +56,7 @@ Rules:
     ${recent_telemetry_tool},
     {
         name = "deployment_info"
-        class = "telemetry_server.race_tools.RaceTelemetryTool"
+        class = "telemetry_server.race_telemetry_tool.RaceTelemetryTool"
         function {
             description = "Read live DRS, Straight Mode, and Overtake status and controls. Check current flags before recommending deployment."
             parameters {

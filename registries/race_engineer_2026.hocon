@@ -104,7 +104,7 @@ Put the driver at ease by giving them a clear next step when one is needed.
     ${recent_telemetry_tool},
     {
         name = "live_leaderboard"
-        class = "telemetry_server.race_tools.LiveLeaderboardTool"
+        class = "telemetry_server.live_leaderboard_tool.LiveLeaderboardTool"
         function {
             description = "Read the current in-game race order, driver names, player position, gaps, and current session's fastest valid lap when reported. Omit position to read the full standings."
             parameters {
@@ -123,7 +123,7 @@ Put the driver at ease by giving them a clear next step when one is needed.
     },
     {
         name = "race_info"
-        class = "telemetry_server.race_tools.RaceTelemetryTool"
+        class = "telemetry_server.race_telemetry_tool.RaceTelemetryTool"
         function {
             description = "Get current race conditions or a documented steering-wheel binding to support a coaching call."
             parameters {
@@ -190,27 +190,27 @@ Answer in one or two sentences. State when a reading is missing or stale. Do not
     },
     {
         name = "damage_telemetry"
-        class = "telemetry_server.role_telemetry.DamageTelemetryTool"
+        class = "telemetry_server.damage_telemetry_tool.DamageTelemetryTool"
         function { description = "Read recent damage and brake telemetry.", parameters = ${recent_telemetry_tool.function.parameters} }
     },
     {
         name = "tyres_telemetry"
-        class = "telemetry_server.role_telemetry.TyresTelemetryTool"
+        class = "telemetry_server.tyres_telemetry_tool.TyresTelemetryTool"
         function { description = "Read recent tyre telemetry.", parameters = ${recent_telemetry_tool.function.parameters} }
     },
     {
         name = "power_unit_telemetry"
-        class = "telemetry_server.role_telemetry.PowerUnitTelemetryTool"
+        class = "telemetry_server.power_unit_telemetry_tool.PowerUnitTelemetryTool"
         function { description = "Read recent power unit and battery telemetry.", parameters = ${recent_telemetry_tool.function.parameters} }
     },
     {
         name = "strategy_telemetry"
-        class = "telemetry_server.role_telemetry.StrategyTelemetryTool"
+        class = "telemetry_server.strategy_telemetry_tool.StrategyTelemetryTool"
         function { description = "Read recent lap and strategy telemetry.", parameters = ${recent_telemetry_tool.function.parameters} }
     },
     {
         name = "deployment_info"
-        class = "telemetry_server.race_tools.RaceTelemetryTool"
+        class = "telemetry_server.race_telemetry_tool.RaceTelemetryTool"
         function {
             description = "Read current aero, Overtake, controls, or flags."
             parameters {
