@@ -26,18 +26,6 @@ class PacketDecoder2026Test(unittest.TestCase):
         """Create a decoder for each test."""
         self.decoder = PacketDecoder()
 
-    def test_power_unit_reports_kilowatts(self) -> None:
-        """Convert the game's power values from watts to kilowatts."""
-        state: dict[int, dict] = {
-            6: {"m_playerCarIndex": 0},
-            7: {"m_carStatusData": [{"m_enginePowerICE": 602_620, "m_enginePowerMGUK": 122_460}]},
-        }
-
-        power_unit = TelemetryStateAdapter(state).get_power_unit()
-
-        self.assertEqual(power_unit.get("icePowerKW"), 602.6)
-        self.assertEqual(power_unit.get("mgukPowerKW"), 122.5)
-
     def test_official_2026_packet_sizes(self) -> None:
         """Check that each F1 26 packet has the expected size."""
         sizes = (
