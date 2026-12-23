@@ -14,3 +14,15 @@ Replace the example values with your own wheel configuration.
 The saved event leaderboard from the local simulator is not part of this repository.
 The live leaderboard uses the current game telemetry.
 F1 26 packet decoding comes from the separate telemetry change in PR #88.
+
+## Agent network selection
+
+The 2026 UDP format reports the player's car regulations in packet 16.
+The server selects the F1 25 network for a legacy car and the F1 26 network for a 2026 car.
+The server waits for a valid regulation flag before it starts either network for a new 2026-format session.
+The agents remain suspended until the first valid flag arrives.
+If a received flag is invalid, the agents are suspended again.
+
+The 2025 UDP format does not provide that regulation flag.
+The server keeps the F1 25 network for compatibility with existing F1 25 sessions.
+For automatic selection with a 2026 car, set the game's UDP format to 2026.

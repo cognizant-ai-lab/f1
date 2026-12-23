@@ -70,9 +70,10 @@ class BaseAgentDispatcher:
         self.pending = []
 
         self.in_flight = True
+        agent = self.agent
         try:
             response = await self._run_agent(batch)
-            if response and not is_copy_ack(response):
+            if self.agent is agent and response and not is_copy_ack(response):
                 self._on_response(response)
         except Exception as exc:
             print(f"{self.name} error: {exc}")

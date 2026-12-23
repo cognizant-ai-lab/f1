@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any
+from typing import Callable
 
 from telemetry_server.alerts.alert_utils import format_session_time
 from telemetry_server.alerts.alert_utils import is_copy_ack
@@ -11,6 +12,7 @@ from telemetry_server.dispatch.base_agent_dispatcher import BaseAgentDispatcher
 from telemetry_server.race_tools import LIVE_LEADERBOARD_KEY
 from telemetry_server.race_tools import RACE_LOOKUP_KEY
 from telemetry_server.race_tools import RaceTools
+from telemetry_server.role_telemetry import ROLE_READERS_KEY
 
 
 class RaceEngineerDispatcher(BaseAgentDispatcher):
@@ -37,10 +39,13 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
         # Set after construction via set_specialist_dispatchers()
         self._specialist_dispatchers: dict[str, tuple[BaseAgentDispatcher, list[dict]]] = {}
         self.race_tools = None
+        self.specialist_readers_fn: Callable[[], dict] | None = None
 
     def _tool_context(self) -> dict:
         """Connect the race engineer to live lookups."""
         context = super()._tool_context()
+        if self.specialist_readers_fn is not None:
+            context[ROLE_READERS_KEY] = self.specialist_readers_fn()
         loop = asyncio.get_running_loop()
 
         if self.race_tools is not None:
@@ -100,6 +105,11 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
             lambda: asyncio.ensure_future(self.flush()),
         )
 
+    def record_context(self, messages: list[str]) -> None:
+        """Save routine specialist reports without scheduling radio output."""
+        if self.telemetry_reports_fn:
+            self.telemetry_reports_fn(messages)
+
     async def flush(self) -> None:
         """Drain the pending list and send the batch to the RaceEngineerAgent."""
         self.batch_handle = None
@@ -114,9 +124,12 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
         self.pending = []
 
         self.in_flight = True
+        agent = self.agent
         response = None
         try:
             response = await self._run_agent(batch)
+            if self.agent is not agent:
+                response = None
             if response and not is_copy_ack(response):
                 ts = format_session_time(self._session_time_fn())
                 for msg in self._split_response(response):
