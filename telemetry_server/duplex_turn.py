@@ -1,10 +1,4 @@
-"""Native push-to-talk transport for Neuro SAN Robotics' GPT-Live Duplex flow.
-
-Protocol reference: neuro-san-robotics commit 0009a3747fb5f65d9c1932e4926efbac2eddb29a,
-apps/conscious_assistant/live_voice_bridge.py. The Windows audio devices and
-explicit driver turns belong to the simulator, while Live carries transcripts
-and renders backend commentary on the same session.
-"""
+"""Use GPT-Live to transcribe F1 driver radio and speak race engineer replies."""
 
 import base64
 import json
