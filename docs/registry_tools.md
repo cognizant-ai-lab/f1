@@ -4,8 +4,8 @@ The race engineer continues to coordinate the damage, tyres, and power unit agen
 The agents can use recent telemetry to check their reports.
 The race engineer can check race status, deployment, and current flags.
 
-Wheel button mappings vary by simulator.
-The tools report that a mapping is unavailable when no profile is configured.
+The tools use F1 25 Keyboard Preset 1 by default. The preset includes F for DRS or Straight Mode and M for Overtake.
+See the [keyboard bindings](../registries/keyboard_bindings.md).
 Set `F1_WHEEL_BINDINGS_FILE` to a UTF-8 Markdown table to use a wheel profile.
 The table must have columns for input, position, and bindings.
 `registries/wheel_bindings.example.md` shows an example table.

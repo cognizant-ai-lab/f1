@@ -40,7 +40,7 @@ race_info_tool = {
     name = "race_info"
     class = "telemetry_server.race_telemetry_tool.RaceTelemetryTool"
     function {
-        description = "Read current race information or a configured wheel binding."
+        description = "Read current race information or a keyboard or wheel binding."
         parameters {
             type = "object"
             properties {
@@ -59,7 +59,7 @@ deployment_info_tool = {
     name = "deployment_info"
     class = "telemetry_server.race_telemetry_tool.RaceTelemetryTool"
     function {
-        description = "Read DRS, Straight Mode, Overtake, or flags. Wheel controls require a configured profile."
+        description = "Read DRS, Straight Mode, Overtake, flags, or the binding for a deployment control."
         parameters {
             type = "object"
             properties {

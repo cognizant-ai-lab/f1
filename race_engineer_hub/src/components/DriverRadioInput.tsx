@@ -112,7 +112,7 @@ export function DriverRadioInput({ onSend, onSessionReset }: DriverRadioInputPro
         </h2>
         <span className="ml-auto text-[10px] text-muted-foreground" aria-live="polite">
           {voice.available
-            ? voice.recording ? "Listening…" : voice.input === "wheel" ? `Hold wheel button ${voice.wheelButton}` : "Hold Space"
+            ? voice.recording ? "Listening…" : voice.input === "wheel" ? `Hold wheel button ${voice.wheelButton}` : "Hold T"
             : voice.message || "Voice unavailable"}
         </span>
       </div>

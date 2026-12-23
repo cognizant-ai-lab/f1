@@ -68,7 +68,7 @@ class VoiceIO:
         self._wheel_stop = threading.Event()
         self._wheel_worker: threading.Thread | None = None
         self._ptt_source: str | None = None
-        self._space_hook: Any = None
+        self._ptt_key_hook: Any = None
         self._wheel_detected = threading.Event()
         self._keyboard_blocked = threading.Event()
         self._available = False
@@ -104,9 +104,11 @@ class VoiceIO:
             return False
 
         try:
-            self._space_hook = keyboard.hook_key("space", self._on_space, suppress=False)
+            self._ptt_key_hook = keyboard.hook_key(
+                WheelControls.KEYBOARD_PTT_KEY.lower(), self._on_keyboard_ptt, suppress=False,
+            )
         except (OSError, RuntimeError, ValueError, ImportError) as exc:
-            LOGGER.warning("Could not register Space for push-to-talk: %s", exc)
+            LOGGER.warning("Could not register %s for push-to-talk: %s", WheelControls.KEYBOARD_PTT_KEY, exc)
             if os.name != "nt":
                 return False
         self._voice = os.getenv("RACE_LIVE_VOICE", "marin")
@@ -121,7 +123,8 @@ class VoiceIO:
             self._wheel_stop.clear()
             self._wheel_worker = threading.Thread(target=self._poll_wheel_button, daemon=True)
             self._wheel_worker.start()
-        LOGGER.info("Hold Space, or wheel button %s when a wheel is detected, to talk.", self.WHEEL_PTT_BUTTON)
+        LOGGER.info("Hold %s, or wheel button %s when a wheel is detected, to talk.",
+                    WheelControls.KEYBOARD_PTT_KEY, self.WHEEL_PTT_BUTTON)
         return True
 
     def stop(self) -> None:
@@ -132,12 +135,12 @@ class VoiceIO:
         if self._wheel_worker is not None:
             self._wheel_worker.join(timeout=2)
             self._wheel_worker = None
-        if self._keyboard is not None and self._space_hook is not None:
+        if self._keyboard is not None and self._ptt_key_hook is not None:
             try:
-                self._keyboard.unhook(self._space_hook)
+                self._keyboard.unhook(self._ptt_key_hook)
             except (OSError, RuntimeError, ValueError, KeyError) as exc:
-                LOGGER.warning("Unhook Space failed: %s", exc)
-            self._space_hook = None
+                LOGGER.warning("Unhook push-to-talk key failed: %s", exc)
+            self._ptt_key_hook = None
         self._on_ptt_up(None, source=self._ptt_source, submit=False)
         with self._speech_state_lock:
             self._cancel_duplex_sessions()
@@ -157,7 +160,7 @@ class VoiceIO:
     def status(self) -> dict:
         """Report the available input and recording state for the dashboard."""
         return {"available": self._available and not self._microphone_failed
-                and (self._space_hook is not None or self._wheel_detected.is_set()),
+                and (self._ptt_key_hook is not None or self._wheel_detected.is_set()),
                 "input": "wheel" if self._wheel_detected.is_set() else "keyboard",
                 "wheelButton": self.WHEEL_PTT_BUTTON,
                 "recording": self._recording, "message": self._status_message}
@@ -170,8 +173,8 @@ class VoiceIO:
         else:
             self._keyboard_blocked.clear()
 
-    def _on_space(self, event: Any) -> None:
-        """Handle Space while a wheel is not active and the user is not typing."""
+    def _on_keyboard_ptt(self, event: Any) -> None:
+        """Handle push-to-talk when the keyboard is the active input."""
         if self._wheel_detected.is_set() or self._keyboard_blocked.is_set():
             return
         if event.event_type == "down":

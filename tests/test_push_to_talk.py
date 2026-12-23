@@ -69,8 +69,7 @@ class TestPushToTalk(TestCase):
         monkeypatch.setenv("F1_WHEEL_BINDINGS_FILE", str(profile))
         self.assertEqual(
             WheelControls.answer("How do I push-to-talk?"),
-            f"When voice is enabled, hold wheel button {WheelControls.PTT_BUTTON} if a wheel is detected; "
-            "otherwise hold Space. Release to send.",
+            "When voice is enabled, hold T on the keyboard or button 3 on a detected wheel. Release to send.",
         )
 
     def test_timed_cue_drops_if_it_expires_while_waiting_for_radio(self):
@@ -88,11 +87,11 @@ class TestPushToTalk(TestCase):
         finally:
             loop.close()
 
-    def test_start_registers_space_without_opening_a_microphone_or_session(self):
+    def test_start_registers_t_without_opening_a_microphone_or_session(self):
         monkeypatch = self.monkeypatch
         monkeypatch.setenv("OPENAI_API_KEY", "test-key")
         keyboard = Mock()
-        keyboard.hook_key.return_value = "space-hook"
+        keyboard.hook_key.return_value = "t-hook"
         sounddevice = Mock()
         loop = asyncio.new_event_loop()
         try:
@@ -104,15 +103,15 @@ class TestPushToTalk(TestCase):
                 patch("telemetry_server.voice_io.DuplexTurn") as turn,
             ):
                 self.assertTrue(voice.start())
-                keyboard.hook_key.assert_called_once_with("space", voice._on_space, suppress=False)
+                keyboard.hook_key.assert_called_once_with("t", voice._on_keyboard_ptt, suppress=False)
                 sounddevice.RawInputStream.assert_not_called()
                 turn.assert_not_called()
                 voice.stop()
-                keyboard.unhook.assert_called_once_with("space-hook")
+                keyboard.unhook.assert_called_once_with("t-hook")
         finally:
             loop.close()
 
-    def test_space_is_used_without_a_wheel_and_blocked_while_typing(self):
+    def test_keyboard_ptt_is_used_without_a_wheel_and_blocked_while_typing(self):
         loop = asyncio.new_event_loop()
         try:
             voice = VoiceIO(Mock(), loop)
@@ -120,16 +119,16 @@ class TestPushToTalk(TestCase):
             voice._on_ptt_up = Mock()
             down = SimpleNamespace(event_type="down")
             up = SimpleNamespace(event_type="up")
-            voice._on_space(down)
-            voice._on_space(up)
+            voice._on_keyboard_ptt(down)
+            voice._on_keyboard_ptt(up)
             voice._on_ptt_down.assert_called_once_with(down, source="keyboard")
             voice._on_ptt_up.assert_called_once_with(up, source="keyboard")
             voice._on_ptt_down.reset_mock()
             voice._wheel_detected.set()
-            voice._on_space(down)
+            voice._on_keyboard_ptt(down)
             voice._wheel_detected.clear()
             voice.set_keyboard_blocked(True)
-            voice._on_space(down)
+            voice._on_keyboard_ptt(down)
             voice._on_ptt_down.assert_not_called()
         finally:
             loop.close()

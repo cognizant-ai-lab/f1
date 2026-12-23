@@ -202,7 +202,7 @@ For setup instructions, see the [Neuro SAN Studio Observability docs](https://gi
 
 Install the optional dependencies with `python -m pip install -r requirements-voice.txt`.
 Set `RACE_VOICE_ENABLED=true` and `OPENAI_API_KEY` in `.env` to enable push-to-talk.
-Hold Space to talk when you use a keyboard or game controller.
+Hold T to talk when you use a keyboard or game controller.
 When the server detects a wheel on Windows, hold wheel button 3 instead.
 Release the control to send your message.
 Each hold captures up to 15 seconds and sends the audio to GPT-Live-1.2.
