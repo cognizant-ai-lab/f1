@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from common.f1_capture.capture_session import CaptureSession
 from common.f1_capture.replay_session import ReplaySession
 from common.f1_capture.udp_listener import UdpListener
+from common.f1_decoder.packet_decode_warning import PacketDecodeWarning
 from common.f1_decoder.packet_decoder import PacketDecoder
 
 if TYPE_CHECKING:
@@ -43,6 +44,7 @@ class TelemetryInput:
         server = self._server
         listener = UdpListener(port=self.UDP_PORT)
         decoder = PacketDecoder()
+        decode_warning = PacketDecodeWarning(logger)
 
         capture_session = None
         if capture:
@@ -57,8 +59,8 @@ class TelemetryInput:
                 datagram = await listener.queue.get()
                 try:
                     decoded = decoder.decode(datagram)
-                except (KeyError, StructError):
-                    logger.debug("Skipping undecodable F1 UDP packet", exc_info=True)
+                except (KeyError, StructError) as error:
+                    decode_warning.report(datagram, error)
                     continue
 
                 packet_id = decoded.get("m_packetId", -1)
@@ -119,13 +121,6 @@ class TelemetryInput:
                 prev_count = session.packets_received
                 server.session_time = server.adapter.session_time
 
-                # Accumulate per-car session histories from replay state
-                pkt11 = server.state.get(11)
-                if pkt11:
-                    car_idx = pkt11.get("m_carIdx", -1)
-                    if 0 <= car_idx < (24 if pkt11.get("m_packetFormat") == 2026 else 22):
-                        server.session_histories[car_idx] = pkt11
-
                 # Detect new session
                 uid = server.adapter.session_uid
                 if uid and uid != self._prev_session_uid:
@@ -138,6 +133,11 @@ class TelemetryInput:
                         await asyncio.to_thread(server.dispatch_manager.reinit_agents, context)
                     else:
                         print(f"New session detected in replay\n{context}")
+
+                # Store histories only after resetting the state for a new session.
+                history = server.state.get(11)
+                if history and history.get("m_sessionUID") == uid:
+                    server.store_packet(11, history)
 
                 msg, new_aero, new_tyre, new_pu = server.message_builder.build()
                 await server.websocket_server.broadcast(msg)

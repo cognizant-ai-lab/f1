@@ -10,7 +10,7 @@ from common.f1_decoder.packet_decoder import PacketDecoder
 from telemetry_server.telemetry_state_adapter import TelemetryStateAdapter
 
 
-class PacketDecoder2026Test(unittest.TestCase):
+class TestPacketDecoder2026(unittest.TestCase):
     """Check the F1 25 and 2026 Season Pack wire formats."""
 
     @staticmethod
@@ -42,13 +42,16 @@ class PacketDecoder2026Test(unittest.TestCase):
     def test_last_car_uses_2026_offsets_and_fields(self) -> None:
         """Decode the last car slot and its 2026 telemetry fields."""
         telemetry = self._datagram(2026, 6, 1448, 23)
-        telemetry[29 + 23 * 59 + 38] = 105
+        telemetry[29 + 23 * 59 + 38] = 105  # m_engineTemperature
         status = self._datagram(2026, 7, 1445, 23)
-        status[29 + 23 * 59 + 41] = 3
+        status[29 + 23 * 59 + 41] = 3  # m_ersDeployMode
+        # m_ersHarvestLimitPerLap is a float after the harvested energy fields.
         struct.pack_into("<f", status, 29 + 23 * 59 + 50, 8_000_000)
         extra = self._datagram(2026, 16, 269, 23)
+        # Car Telemetry 2 contains one 10-byte record per car.
         struct.pack_into("<BBHBBHBB", extra, 29 + 23 * 10, 1, 1, 70, 1, 1, 0, 1, 0)
         participants = self._datagram(2026, 4, 1470, 23)
+        # m_teamId is a uint16 after the driver and network IDs.
         struct.pack_into("<H", participants, 30 + 23 * 60 + 5, 486)
 
         state = {
@@ -63,12 +66,41 @@ class PacketDecoder2026Test(unittest.TestCase):
         self.assertEqual(adapter.get_aero()["activeAeroActivationDistance"], 70)
         self.assertTrue(adapter.get_aero()["overtakeActive"])
 
+    def test_aero_ignores_incompatible_packet_16(self) -> None:
+        """Keep Active Aero and Overtake out of mismatched sessions or regulations."""
+        for packet_format, session_uid, regulations in ((2026, 43, 1), (2026, 42, 0), (2025, 42, 1)):
+            with self.subTest(packet_format=packet_format, session_uid=session_uid, regulations=regulations):
+                state: dict[int, dict] = {
+                    6: {"m_packetFormat": packet_format, "m_sessionUID": 42, "m_playerCarIndex": 0},
+                    16: {"m_sessionUID": session_uid, "m_carTelemetry2Data": [{"m_2026Regulations": regulations}]},
+                }
+                aero = TelemetryStateAdapter(state).get_aero()
+                self.assertNotIn("activeAeroMode", aero)
+                self.assertNotIn("overtakeActive", aero)
+
+    def test_remaining_event_details_are_decoded(self) -> None:
+        """Read each supported event's data from its union member."""
+        cases = (
+            (b"DRSD", "reason"),
+            (b"DTSV", "vehicleIdx"),
+            (b"RCWN", "vehicleIdx"),
+            (b"SGSV", "vehicleIdx"),
+            (b"SPTP", "vehicleIdx"),
+            (b"STLG", "numLights"),
+            (b"TMPT", "vehicleIdx"),
+        )
+        for code, field in cases:
+            with self.subTest(event=code):
+                event = self._datagram(2026, 3, 45, 0)
+                struct.pack_into("<4sB", event, 29, code, 2)
+                self.assertEqual(self.decoder.decode(bytes(event)).get(field), 2)
+
     def test_2025_uses_its_original_layout(self) -> None:
         """Check that F1 25 keeps its original car count and fields."""
         telemetry = self._datagram(2025, 6, 1352, 21)
-        struct.pack_into("<H", telemetry, 29 + 21 * 60 + 38, 105)
+        struct.pack_into("<H", telemetry, 29 + 21 * 60 + 38, 105)  # m_engineTemperature
         status = self._datagram(2025, 7, 1239, 21)
-        status[29 + 21 * 55 + 41] = 3
+        status[29 + 21 * 55 + 41] = 3  # m_ersDeployMode
         state = {6: self.decoder.decode(bytes(telemetry)), 7: self.decoder.decode(bytes(status))}
         power_unit = TelemetryStateAdapter(state).get_power_unit()
         self.assertEqual(len(state[6]["m_carTelemetryData"]), 22)

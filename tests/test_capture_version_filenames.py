@@ -10,7 +10,7 @@ from common.f1_capture.binary_reader import BinaryReader
 from common.f1_capture.capture_session import CaptureSession
 
 
-class CaptureVersionFilenameTests(unittest.TestCase):
+class TestCaptureVersionFilenames(unittest.TestCase):
     """Check how capture files are named and divided by session."""
 
     @staticmethod

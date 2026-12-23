@@ -1,5 +1,5 @@
 """
-Entry point for the F1 25 telemetry capture and replay.
+Entry point for F1 telemetry capture and replay.
 
 Usage:
     # Capture at 20 Hz with live terminal viewer
@@ -20,16 +20,18 @@ Usage:
 
 import argparse
 import asyncio
+import logging
 import signal
+from pathlib import Path
 
 from common.f1_capture.capture_session import CaptureSession
 
 
-def main():
+def main() -> None:
     """Parse arguments and run the capture or replay session."""
     parser = argparse.ArgumentParser(
         prog="f1_capture",
-        description="F1 25 telemetry capture server with optional live terminal viewer.",
+        description="F1 telemetry capture server with optional live terminal viewer.",
     )
     parser.add_argument(
         "--hz", type=int, default=10,
@@ -64,8 +66,8 @@ def main():
         help="Preserve original game pauses during replay (by default pauses are skipped)",
     )
     args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO)
 
-    from pathlib import Path
 
     if args.replay:
         _run_replay(args, Path(args.replay))
@@ -73,7 +75,7 @@ def main():
         _run_capture(args, Path(args.output))
 
 
-def _run_capture(args, output_dir):
+def _run_capture(args: argparse.Namespace, output_dir: Path) -> None:
     """Run live capture mode."""
     session = CaptureSession(
         hz=args.hz,
@@ -103,14 +105,13 @@ def _run_capture(args, output_dir):
     live = " + live viewer" if args.live else ""
     print(f"[f1_capture] Starting: {mode}{live}")
     print(f"[f1_capture] UDP port: {args.port}, output: {args.output}/")
-    print(f"[f1_capture] Press Ctrl+C to stop\n")
+    print("[f1_capture] Press Ctrl+C to stop\n")
 
     asyncio.run(run())
 
 
-def _run_replay(args, replay_path):
+def _run_replay(args: argparse.Namespace, replay_path: Path) -> None:
     """Run replay mode."""
-    from pathlib import Path
     from common.f1_capture.replay_session import ReplaySession
 
     if not replay_path.exists():
@@ -141,7 +142,7 @@ def _run_replay(args, replay_path):
     speed_str = f"{args.speed}x" if args.speed != 1.0 else "real-time"
     print(f"[f1_capture] Replaying: {replay_path}")
     print(f"[f1_capture] Speed: {speed_str}")
-    print(f"[f1_capture] Press Ctrl+C to stop\n")
+    print("[f1_capture] Press Ctrl+C to stop\n")
 
     asyncio.run(run())
 

@@ -12,8 +12,6 @@ from common.f1_structs.f1_constants import DRIVER_ABBREVIATIONS
 from common.f1_structs.f1_constants import TEAM_ABBREVIATIONS
 from common.f1_structs.f1_constants import VISUAL_TYRE_COMPOUND
 
-NUM_CARS = 22
-
 # Wheel array order in all f1_structs arrays: 0=RL, 1=RR, 2=FL, 3=FR
 WHEEL_INDICES = {"rl": 0, "rr": 1, "fl": 2, "fr": 3}
 WHEEL_NAMES = ("rl", "rr", "fl", "fr")
@@ -248,18 +246,20 @@ class TelemetryStateAdapter:
         }
         extra = self._player_car(16, "m_carTelemetry2Data")
         extra_header = self._state.get(16, {})
+        telemetry_header = self._state.get(6, {})
+        # Discard old Active Aero and Overtake data after a session or regulation change.
         if (
             extra.get("m_2026Regulations")
-            and self._state.get(6, {}).get("m_packetFormat") == 2026
-            and extra_header.get("m_sessionUID") == self._state[6].get("m_sessionUID")
+            and telemetry_header.get("m_packetFormat") == 2026
+            and extra_header.get("m_sessionUID") == telemetry_header.get("m_sessionUID")
         ):
             aero.update(
-                activeAeroMode="STRAIGHT" if extra["m_activeAeroMode"] else "CORNER",
-                activeAeroAvailable=bool(extra["m_activeAeroAvailable"]),
-                activeAeroActivationDistance=extra["m_activeAeroActivationDistance"],
-                overtakeAvailable=bool(extra["m_overtakeAvailable"]),
-                overtakeActive=bool(extra["m_overtakeActive"]),
-                overtakeActivationDistance=extra["m_overtakeActivationDistance"],
+                activeAeroMode="STRAIGHT" if extra.get("m_activeAeroMode", 0) else "CORNER",
+                activeAeroAvailable=bool(extra.get("m_activeAeroAvailable", 0)),
+                activeAeroActivationDistance=extra.get("m_activeAeroActivationDistance", 0),
+                overtakeAvailable=bool(extra.get("m_overtakeAvailable", 0)),
+                overtakeActive=bool(extra.get("m_overtakeActive", 0)),
+                overtakeActivationDistance=extra.get("m_overtakeActivationDistance", 0),
             )
         return aero
 

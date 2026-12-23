@@ -1,5 +1,5 @@
 """
-Decodes raw F1 25 UDP datagrams into Python dicts using f1_structs definitions.
+Decodes raw F1 25 and 2026 Season Pack UDP datagrams into Python dicts using f1_structs definitions.
 
 Usage:
     from common.f1_decoder.packet_decoder import PacketDecoder
@@ -26,10 +26,11 @@ _FORMATS = {2025: PACKET_LAYOUTS, 2026: PACKET_LAYOUTS_2026}
 class PacketDecoder:
     """Decode F1 25 and 2026 Season Pack UDP packets into nested dictionaries."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Pre-compile StructParsers for all known field dicts."""
         self._header_parser = StructParser(PACKET_HEADER)
         self._parser_cache: dict[int, StructParser] = {}
+        # Packet 3 reserves 45 bytes for the header, event code, and padded details union.
         self._packet_sizes = {
             (edition, packet_id): 45 if packet_id == 3 else sum(
                 self._get_parser(segment).size * segment.count for segment in layout
@@ -60,16 +61,19 @@ class PacketDecoder:
             Decoded packet as a dict.
 
         Raises:
-            KeyError: If the packet ID is not in PACKET_LAYOUTS.
+            KeyError: The UDP format or the packet ID for that format is unsupported.
+            StructError: The datagram length is invalid for its packet type.
         """
         # Peek at packet ID from the header
         header = self._header_parser.unpack(data)
-        packet_id = header["m_packetId"]
+        packet_id = header.get("m_packetId", -1)
 
-        packet_format = header["m_packetFormat"]
+        packet_format = header.get("m_packetFormat", 0)
         if packet_format not in _FORMATS:
             raise KeyError(f"Unsupported F1 UDP format {packet_format}")
-        layout = _FORMATS[packet_format][packet_id]
+        layout = _FORMATS.get(packet_format, {}).get(packet_id)
+        if layout is None:
+            raise KeyError(f"Unsupported {packet_format} UDP packet ID {packet_id}")
         if len(data) != self._packet_sizes[packet_format, packet_id]:
             raise StructError(f"Invalid size for {packet_format} UDP packet {packet_id}: {len(data)}")
         result = {}
