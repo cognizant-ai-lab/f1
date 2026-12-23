@@ -1,11 +1,11 @@
 """
-Packet layout registry — describes the wire-format structure of each F1 25 UDP packet.
+Packet layout registry — describes the wire-format structure of each F1 25 or 2026 Season Pack UDP packet.
 
 Each packet is a list of Segments processed in order. A Segment references an f1_structs
 field dict, a repeat count, and whether it produces a nested array or merges into the
 parent dict.
 
-Source: F1 25 Telemetry Output Structures (c) 2025 Electronic Arts Inc.
+Source: The F1 25 and 2026 Season Pack UDP specifications from Electronic Arts.
 """
 
 from dataclasses import dataclass
@@ -17,6 +17,8 @@ from common.f1_structs.car_status import CAR_STATUS_DATA
 from common.f1_structs.car_telemetry import CAR_TELEMETRY_DATA
 from common.f1_structs.car_telemetry import PACKET_CAR_TELEMETRY_TAIL
 from common.f1_structs.event import PACKET_EVENT_CODE
+from common.f1_structs.f1_constants import MAX_CARS_2025
+from common.f1_structs.f1_constants import MAX_CARS_2026
 from common.f1_structs.final_classification import FINAL_CLASSIFICATION_DATA
 from common.f1_structs.final_classification import PACKET_FINAL_CLASSIFICATION_HEAD
 from common.f1_structs.header import PACKET_HEADER
@@ -29,6 +31,9 @@ from common.f1_structs.motion import CAR_MOTION_DATA
 from common.f1_structs.motion_ex import PACKET_MOTION_EX_DATA
 from common.f1_structs.participants import PACKET_PARTICIPANTS_HEAD
 from common.f1_structs.participants import PARTICIPANT_DATA
+from common.f1_structs.season_pack import AERO_ZONE
+from common.f1_structs.season_pack import CAR_TELEMETRY_2
+from common.f1_structs.season_pack import FIELDS_2026
 from common.f1_structs.session import MARSHAL_ZONE
 from common.f1_structs.session import SESSION_FIELDS_MID
 from common.f1_structs.session import SESSION_FIELDS_POST
@@ -70,7 +75,7 @@ PACKET_LAYOUTS: dict[int, list[Segment]] = {
     # 0 — Motion (1349 bytes)
     0: [
         Segment("header", PACKET_HEADER, merge=True),
-        Segment("m_carMotionData", CAR_MOTION_DATA, count=22),
+        Segment("m_carMotionData", CAR_MOTION_DATA, count=MAX_CARS_2025),
     ],
 
     # 1 — Session (753 bytes)
@@ -86,13 +91,12 @@ PACKET_LAYOUTS: dict[int, list[Segment]] = {
     # 2 — Lap Data (1285 bytes)
     2: [
         Segment("header", PACKET_HEADER, merge=True),
-        Segment("m_lapData", LAP_DATA, count=22),
+        Segment("m_lapData", LAP_DATA, count=MAX_CARS_2025),
         Segment("tail", PACKET_LAP_DATA_TAIL, merge=True),
     ],
 
     # 3 — Event (45 bytes)
-    # Note: Event details are a union — only the event code is decoded here.
-    # The caller should interpret the remaining bytes based on the event code.
+    # PacketDecoder selects the event details layout after reading the code.
     3: [
         Segment("header", PACKET_HEADER, merge=True),
         Segment("event", PACKET_EVENT_CODE, merge=True),
@@ -102,47 +106,47 @@ PACKET_LAYOUTS: dict[int, list[Segment]] = {
     4: [
         Segment("header", PACKET_HEADER, merge=True),
         Segment("head", PACKET_PARTICIPANTS_HEAD, merge=True),
-        Segment("m_participants", PARTICIPANT_DATA, count=22),
+        Segment("m_participants", PARTICIPANT_DATA, count=MAX_CARS_2025),
     ],
 
     # 5 — Car Setups (1133 bytes)
     5: [
         Segment("header", PACKET_HEADER, merge=True),
-        Segment("m_carSetupData", CAR_SETUP_DATA, count=22),
+        Segment("m_carSetupData", CAR_SETUP_DATA, count=MAX_CARS_2025),
         Segment("tail", PACKET_CAR_SETUP_TAIL, merge=True),
     ],
 
     # 6 — Car Telemetry (1352 bytes)
     6: [
         Segment("header", PACKET_HEADER, merge=True),
-        Segment("m_carTelemetryData", CAR_TELEMETRY_DATA, count=22),
+        Segment("m_carTelemetryData", CAR_TELEMETRY_DATA, count=MAX_CARS_2025),
         Segment("tail", PACKET_CAR_TELEMETRY_TAIL, merge=True),
     ],
 
     # 7 — Car Status (1239 bytes)
     7: [
         Segment("header", PACKET_HEADER, merge=True),
-        Segment("m_carStatusData", CAR_STATUS_DATA, count=22),
+        Segment("m_carStatusData", CAR_STATUS_DATA, count=MAX_CARS_2025),
     ],
 
     # 8 — Final Classification (1042 bytes)
     8: [
         Segment("header", PACKET_HEADER, merge=True),
         Segment("head", PACKET_FINAL_CLASSIFICATION_HEAD, merge=True),
-        Segment("m_classificationData", FINAL_CLASSIFICATION_DATA, count=22),
+        Segment("m_classificationData", FINAL_CLASSIFICATION_DATA, count=MAX_CARS_2025),
     ],
 
     # 9 — Lobby Info (954 bytes)
     9: [
         Segment("header", PACKET_HEADER, merge=True),
         Segment("head", PACKET_LOBBY_INFO_HEAD, merge=True),
-        Segment("m_lobbyPlayers", LOBBY_INFO_DATA, count=22),
+        Segment("m_lobbyPlayers", LOBBY_INFO_DATA, count=MAX_CARS_2025),
     ],
 
     # 10 — Car Damage (1041 bytes)
     10: [
         Segment("header", PACKET_HEADER, merge=True),
-        Segment("m_carDamageData", CAR_DAMAGE_DATA, count=22),
+        Segment("m_carDamageData", CAR_DAMAGE_DATA, count=MAX_CARS_2025),
     ],
 
     # 11 — Session History (1460 bytes)
@@ -181,3 +185,37 @@ PACKET_LAYOUTS: dict[int, list[Segment]] = {
         Segment("lap_positions", PACKET_LAP_POSITIONS_DATA, merge=True),
     ],
 }
+
+PACKET_LAYOUTS_2026 = {
+    packet_id: [
+        Segment(
+            segment.name,
+            FIELDS_2026.get(segment.name, segment.fields),
+            MAX_CARS_2026 if segment.count == MAX_CARS_2025 else segment.count,
+            segment.merge,
+        )
+        for segment in layout
+    ]
+    for packet_id, layout in PACKET_LAYOUTS.items()
+}
+
+PACKET_LAYOUTS_2026[1] += [
+    Segment("active_aero", {"m_activeAeroTrackStatus": "B", "m_numActiveAeroZonesFull": "B"}, merge=True),
+    Segment("m_activeAeroZonesFull", AERO_ZONE, count=8),
+    Segment("partial_aero", {"m_numActiveAeroZonesPartial": "B"}, merge=True),
+    Segment("m_activeAeroZonesPartial", AERO_ZONE, count=8),
+    Segment("drs_zones", {"m_numDRSZones": "B"}, merge=True),
+    Segment("m_drsZones", AERO_ZONE, count=4),
+    Segment("assists", {
+        "m_startReactionTime": "f",
+        "m_antiLockBrakesAssist": "B",
+        "m_tractionControlAssist": "B",
+        "m_dynamicRacingLineHiVis": "B",
+        "m_dynamicRacingLineColourBlind": "B",
+        "m_recurringRewindPrompt": "B",
+    }, merge=True),
+]
+PACKET_LAYOUTS_2026[16] = [
+    Segment("header", PACKET_HEADER, merge=True),
+    Segment("m_carTelemetry2Data", CAR_TELEMETRY_2, count=MAX_CARS_2026),
+]

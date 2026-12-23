@@ -1,6 +1,6 @@
-# F1 25 Telemetry Capture & Replay
+# F1 Telemetry Capture & Replay
 
-Captures live F1 25 UDP telemetry to `.f1bin` binary files and replays them with a terminal dashboard.
+Captures F1 25 and F1 26 UDP telemetry to `.f1bin` binary files and replays them with a terminal dashboard.
 
 ## Prerequisites
 
@@ -9,7 +9,8 @@ source .venv/bin/activate
 export PYTHONPATH=$(pwd)
 ```
 
-Ensure the F1 25 game is configured to send UDP telemetry on port 20777 (Settings > Telemetry).
+Enable UDP telemetry on port 20777 in **Settings > Telemetry Settings**.
+The recorder detects the current UDP format from the incoming packets.
 
 ## Live Capture
 
@@ -31,6 +32,9 @@ python -m common.f1_capture --live --no-capture
 ```
 
 Capture files are written to `data/` by default. Use `--output <dir>` to change.
+Captures in UDP format 2025 use the prefix `f1_25_`. Captures in format 2026 use `f1_26_`.
+Each session uses a separate file with the track, session type, and timestamp when available.
+The standalone `lap_logger.py` script uses `f1_25_laps_*.csv` for its separate CSV output.
 
 ## Replay
 
@@ -61,10 +65,12 @@ Press **Ctrl+C** to stop capture or replay.
 
 ## Capture Frequency
 
-The `--hz` flag controls how often high-frequency packets are written to disk. The game sends Motion, LapData, Telemetry, CarStatus, and MotionEx at up to 60 Hz. Each packet type is gated independently:
+The `--hz` flag limits how often each high-frequency packet type is written to disk.
+The game sends Motion, LapData, Telemetry, CarStatus, and MotionEx at up to 60 Hz.
+The 2026 format also sends Active Aero and Overtake data in packet 16.
 
-- `--hz 10` — ~10 frames/sec per type (~50 packets/sec total)
-- `--hz 20` — ~20 frames/sec per type (~100 packets/sec total)
+- `--hz 10` — approximately 10 frames/sec per packet type
+- `--hz 20` — approximately 20 frames/sec per packet type
 - `--hz 60` — full rate, no gating
 
 Low-frequency packets (Session, Event, Participants, Setups, Damage, SessionHistory, TyreSets, LapPositions) are always captured regardless of the Hz setting, since they carry infrequent state changes.
@@ -84,4 +90,4 @@ The live viewer renders a 4-quadrant ANSI dashboard:
 
 Each frame: `[uint64 timestamp_ns][uint16 payload_length][bytes payload]`
 
-The payload is the raw UDP datagram as received from the game, preserving the original F1 25 packet structure for lossless replay.
+The payload preserves the original UDP bytes from the game. Replay selects the packet layout from the header.
