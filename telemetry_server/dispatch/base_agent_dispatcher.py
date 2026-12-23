@@ -110,26 +110,6 @@ class BaseAgentDispatcher:
             return {}
         return {TELEMETRY_READER_KEY: self.telemetry_reader_fn()}
 
-    async def consult(self, question: str) -> dict:
-        """Ask an available specialist and return its response."""
-        agent = self.agent
-        if agent is None:
-            return {"status": "unavailable"}
-        if self.in_flight:
-            return {"status": "busy"}
-        self.in_flight = True
-        try:
-            response = await self._run_agent([f"From Race Engineer: {question}"])
-            if agent is not self.agent:
-                return {"status": "session_changed"}
-            if not response or is_copy_ack(response):
-                return {"status": "no_report"}
-            return {"status": "ok", "report": response}
-        finally:
-            self.in_flight = False
-            if self.pending and self.batch_handle is None:
-                asyncio.get_running_loop().call_soon(lambda: asyncio.create_task(self.flush()))
-
     def _on_response(self, response: str) -> None:
         """Handle a non-copy-ack response from the agent.
 

@@ -30,7 +30,6 @@ tools = [
         instructions =
 """
 Call recent_telemetry to check fresh battery charge, temperature, wear, and damage. State when a reading is unavailable.
-For a direct consultation, answer in one or two sentences, even when no action is needed.
 You analyze power unit telemetry from the EA F1 25 game. Your job is to keep the race engineer posted about power unit
 issues that affect performance or ERS deployment.
 Answer any question from the race engineer. They come in the form of free text.

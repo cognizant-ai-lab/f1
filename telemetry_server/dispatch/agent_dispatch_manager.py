@@ -9,12 +9,10 @@ from typing import Callable
 from telemetry_server.agents.damage_agent import DamageAgent
 from telemetry_server.agents.power_unit_agent import PowerUnitAgent
 from telemetry_server.agents.race_engineer_agent import RaceEngineerAgent
-from telemetry_server.agents.strategy_agent import StrategyAgent
 from telemetry_server.agents.tyres_agent import TyresAgent
 from telemetry_server.dispatch.damage_dispatcher import DamageDispatcher
 from telemetry_server.dispatch.pu_dispatcher import PuDispatcher
 from telemetry_server.dispatch.race_engineer_dispatcher import RaceEngineerDispatcher
-from telemetry_server.dispatch.strategy_dispatcher import StrategyDispatcher
 from telemetry_server.dispatch.tyres_dispatcher import TyresDispatcher
 
 
@@ -44,13 +42,6 @@ class AgentDispatchManager:
         self.damage = DamageDispatcher(agent=None, session_time_fn=session_time_fn, race_engineer=self.race_engineer)
         self.tyres = TyresDispatcher(agent=None, session_time_fn=session_time_fn, race_engineer=self.race_engineer)
         self.pu = PuDispatcher(agent=None, session_time_fn=session_time_fn, race_engineer=self.race_engineer)
-        self.strategy = StrategyDispatcher(agent=None, session_time_fn=session_time_fn,
-                                           race_engineer=self.race_engineer, race_tools=race_tools)
-        self.race_engineer.consultants = {
-            "damage_engineer": self.damage, "tyres_engineer": self.tyres,
-            "power_unit_engineer": self.pu, "strategy_engineer": self.strategy,
-        }
-
         if telemetry_history is not None:
             for _, agent_class, dispatcher in self._agent_defs():
                 role = getattr(agent_class, "AGENT_NETWORK_NAME")
@@ -89,7 +80,6 @@ class AgentDispatchManager:
         self.damage.reset()
         self.tyres.reset()
         self.pu.reset()
-        self.strategy.reset()
         self.race_engineer.reset()
 
     def dispatch_alerts(
@@ -123,6 +113,5 @@ class AgentDispatchManager:
             ("DamageAgent", DamageAgent, self.damage),
             ("TyresAgent", TyresAgent, self.tyres),
             ("PowerUnitAgent", PowerUnitAgent, self.pu),
-            ("StrategyAgent", StrategyAgent, self.strategy),
             ("RaceEngineerAgent", RaceEngineerAgent, self.race_engineer),
         ]

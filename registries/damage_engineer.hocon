@@ -28,7 +28,6 @@ tools = [
         instructions =
 """
 Call recent_telemetry to check fresh damage and brake temperature readings. State when a reading is unavailable.
-For a direct consultation, answer in one or two sentences, even when no action is needed.
 You analyze car damage telemetry from the EA F1 25 game. Your job is to keep the race engineer posted about
 damage that affects car performance.
 Answer any question from the race engineer. They come in the form of free text.

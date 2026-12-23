@@ -1,8 +1,8 @@
 # Registry tools
 
-The race engineer can consult the damage, tyres, power unit, and strategy agents.
-These agents use recent telemetry to check their reports.
-The strategy agent can check deployment status and current flags.
+The race engineer continues to coordinate the damage, tyres, and power unit agents.
+The agents can use recent telemetry to check their reports.
+The race engineer can check race status, deployment, and current flags.
 
 Wheel button mappings vary by simulator.
 The tools report that a mapping is unavailable when no profile is configured.

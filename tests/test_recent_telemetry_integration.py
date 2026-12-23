@@ -1,10 +1,8 @@
 """Check scoped agent telemetry against the live message builder."""
 
 import asyncio
-import json
 import struct
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -13,19 +11,14 @@ from common.f1_capture.replay_session import ReplaySession
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.messages import ToolMessage
-from langchain_core.outputs import ChatGeneration
-from langchain_core.outputs import ChatResult
 from neuro_san.internals.run_context.langchain.llms.default_llm_factory import DefaultLlmFactory
 from neuro_san.internals.run_context.langchain.llms.langchain_llm_resources import LangChainLlmResources
 
 from telemetry_server.agent_telemetry import TELEMETRY_READER_KEY
 from telemetry_server.agents.damage_agent import DamageAgent
 from telemetry_server.agents.race_engineer_agent import RaceEngineerAgent
-from telemetry_server.agents.strategy_agent import StrategyAgent
 from telemetry_server.dispatch.base_agent_dispatcher import BaseAgentDispatcher
-from telemetry_server.race_tools import RaceTelemetryTool
 from telemetry_server.race_tools import RaceTools
-from telemetry_server.specialist_tools import AskStrategyEngineer
 from telemetry_server.telemetry_server import TelemetryServer
 
 
@@ -75,54 +68,13 @@ class TestRecentTelemetryIntegration:
         assert asyncio.run(dispatcher._run_agent(["test"])) == "Copy"
         assert agent.conversation_state["sly_data"] is None
 
-    def test_strategy_consultation_reads_live_drs(self):
-        server = TelemetryServer()
-        header = {"m_packetFormat": 2025, "m_sessionUID": 1, "m_playerCarIndex": 0,
-                  "m_sessionTime": 1.0, "m_overallFrameIdentifier": 1}
-        server.store_packet(7, {**header, "m_carStatusData": [{"m_drsAllowed": 1}]})
-
-        strategy = SimpleNamespace(conversation_state={"sly_data": None})
-        lead = SimpleNamespace(conversation_state={"sly_data": None})
-
-        def answer_strategy(messages):
-            return asyncio.run(RaceTelemetryTool().async_invoke(
-                {"topic": "aero", "question": "Is DRS available?"}, strategy.conversation_state["sly_data"],
-            ))
-
-        def answer_lead(messages):
-            return asyncio.run(AskStrategyEngineer().async_invoke(
-                {"question": "Is DRS available?"}, lead.conversation_state["sly_data"],
-            ))
-
-        strategy.process_messages = answer_strategy
-        lead.process_messages = answer_lead
-        server.dispatch_manager.strategy.agent = strategy
-        server.dispatch_manager.race_engineer.agent = lead
-        response = json.loads(asyncio.run(server.dispatch_manager.race_engineer._run_agent(["DRS?"])))
-        assert response.get("status") == "ok"
-        assert json.loads(response.get("report")).get("answer") == "DRS is available."
-        assert strategy.conversation_state.get("sly_data") is None
-        assert lead.conversation_state.get("sly_data") is None
-
-    def test_strategy_receives_only_new_lap_and_track_limit_events(self):
-        server = TelemetryServer()
-        strategy = server.dispatch_manager.strategy
-        strategy.agent = Mock()
-        strategy.queue = Mock()
-        header = {"m_packetFormat": 2025, "m_sessionUID": 1, "m_playerCarIndex": 0, "m_sessionTime": 1.0}
-        lap = {"m_currentLapNum": 1, "m_carPosition": 2, "m_currentLapInvalid": 0,
-               "m_cornerCuttingWarnings": 0}
-        state = {6: header, 2: {**header, "m_lapData": [lap]}}
-        server.message_builder._update_strategy(state)
-        server.message_builder._update_strategy(state)
-        assert strategy.queue.call_count == 1
-        lap.update(m_currentLapInvalid=1, m_cornerCuttingWarnings=1)
-        server.message_builder._update_strategy(state)
-        server.message_builder._update_strategy(state)
-        assert strategy.queue.call_count == 2
-        messages = strategy.queue.call_args.args[0]
-        assert any("invalid" in message for message in messages)
-        assert any("Track limits" in message for message in messages)
+    def test_existing_2025_team_and_routing_are_preserved(self):
+        manager = TelemetryServer().dispatch_manager
+        names = [name for name, _, _ in manager._agent_defs()]
+        assert names == ["DamageAgent", "TyresAgent", "PowerUnitAgent", "RaceEngineerAgent"]
+        assert manager.race_engineer._split_response(
+            "To Fernando: Box this lap.\nTo Damage Engineer: Check the wing."
+        ) == ["To Fernando: Box this lap.", "To Damage Engineer: Check the wing."]
 
     @pytest.mark.parametrize("rules,expected", [
         (None, "Live aero data is unavailable."),
@@ -200,50 +152,37 @@ class TestRecentTelemetryIntegration:
         finally:
             dispatcher.agent.session.close()
 
-    def test_native_lead_consults_strategy(self, monkeypatch, tmp_path):
+    def test_native_2025_lead_uses_deployment_tool(self, monkeypatch, tmp_path):
         monkeypatch.setenv("AGENT_MANIFEST_FILE", str(Path("registries/manifest.hocon").resolve()))
         monkeypatch.setenv("AGENT_TOOL_PATH", "telemetry_server")
         monkeypatch.setenv("LANGFUSE_ENABLED", "false")
         monkeypatch.setenv("LANGSMITH_TRACING", "false")
         monkeypatch.setattr(RaceEngineerAgent, "THINKING_DIR", str(tmp_path))
-        monkeypatch.setattr(StrategyAgent, "THINKING_DIR", str(tmp_path))
         seen = set()
 
         class ScriptedModel(FakeMessagesListChatModel):
-            """Exercise the lead and strategy tool calls."""
+            """Exercise the 2025 lead's deployment tool."""
 
             def bind_tools(self, tools, **kwargs):
                 seen.update(tool.name for tool in tools)
                 return self
 
-            def _generate(self, messages, *args, **kwargs):
-                strategy = any("From Race Engineer: Is DRS available?" in str(message.content)
-                               for message in messages)
-                if any(isinstance(message, ToolMessage) for message in messages):
-                    response = AIMessage(content="DRS is available." if strategy else "To Fernando: DRS is available.")
-                else:
-                    name = "deployment_info" if strategy else "ask_strategy_engineer"
-                    args = {"topic": "aero", "question": "Is DRS available?"} if strategy else {
-                        "question": "Is DRS available?"
-                    }
-                    response = AIMessage(content="", tool_calls=[{"name": name, "args": args,
-                                                                  "id": name, "type": "tool_call"}])
-                return ChatResult(generations=[ChatGeneration(message=response)])
-
-        monkeypatch.setattr(DefaultLlmFactory, "create_llm", lambda *_args, **_kwargs: LangChainLlmResources(
-            ScriptedModel(responses=[]),
-        ))
+        model = ScriptedModel(responses=[
+            AIMessage(content="", tool_calls=[{"name": "deployment_info",
+                                                "args": {"topic": "aero", "question": "Is DRS available?"},
+                                                "id": "aero", "type": "tool_call"}]),
+            AIMessage(content="To Fernando: DRS is available."),
+        ])
+        monkeypatch.setattr(DefaultLlmFactory, "create_llm", lambda *_args, **_kwargs: LangChainLlmResources(model))
         server = TelemetryServer()
         header = {"m_packetFormat": 2025, "m_sessionUID": 1, "m_playerCarIndex": 0,
                   "m_sessionTime": 1.0, "m_overallFrameIdentifier": 1}
         server.store_packet(7, {**header, "m_carStatusData": [{"m_drsAllowed": 1}]})
         manager = server.dispatch_manager
-        manager.strategy.reinit(StrategyAgent())
         manager.race_engineer.reinit(RaceEngineerAgent())
         try:
             answer = asyncio.run(manager.race_engineer._run_agent(["From Fernando: Is DRS available?"]))
             assert answer == "To Fernando: DRS is available."
-            assert {"ask_strategy_engineer", "deployment_info"} <= seen
+            assert {"recent_telemetry", "live_leaderboard", "race_info", "deployment_info"} <= seen
         finally:
-            manager.strategy.agent.session.close()
             manager.race_engineer.agent.session.close()
