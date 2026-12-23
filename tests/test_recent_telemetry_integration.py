@@ -181,11 +181,15 @@ class TestRecentTelemetryIntegration(TestCase):
         tools.ingest(16, {**header, "m_carTelemetry2Data": [extra]})
         self.assertEqual(tools.lookup("aero", "Is aero active?"), expected)
 
-    def test_wheel_buttons_require_an_explicit_profile(self):
+    def test_controls_default_to_keyboard_and_accept_a_wheel_profile(self) -> None:
         monkeypatch = self.monkeypatch
         monkeypatch.delenv("F1_WHEEL_BINDINGS_FILE", raising=False)
         tools = RaceTools()
-        self.assertEqual(tools.lookup("aero_control", "Which button?"), "The aero button mapping is unavailable.")
+        self.assertIn("F on the keyboard", tools.lookup("aero_control", "Which key?"))
+        self.assertIn("M on the keyboard", tools.lookup("overtake_control", "Which key?"))
+        self.assertIn("T on the keyboard", tools.lookup("wheel", "What is the radio key?"))
+        self.assertIn("Num 0 on the keyboard", tools.lookup("wheel", "How do I open the MFD?"))
+        self.assertIsNone(tools.lookup("wheel", "Where is button 8?"))
         monkeypatch.setenv("F1_WHEEL_BINDINGS_FILE", str(Path("registries/wheel_bindings.example.md").resolve()))
         self.assertIn("button 8", tools.lookup("aero_control", "Which button?"))
 
