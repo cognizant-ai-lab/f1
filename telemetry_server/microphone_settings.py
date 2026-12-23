@@ -1,15 +1,17 @@
 """Choose a usable microphone format for push-to-talk."""
 
 import os
+from typing import Any
 
 
 class MicrophoneSettings:
     """Select a microphone and a supported PCM input format."""
 
     @staticmethod
-    def select(sounddevice):
+    def select(sounddevice: Any) -> tuple[int | str, int, int]:
         """Return device, sample rate, and channel count."""
         configured = os.getenv("RACE_MIC_DEVICE", "").strip()
+        device: int | str
         if configured:
             device = int(configured) if configured.isdecimal() else configured
         else:

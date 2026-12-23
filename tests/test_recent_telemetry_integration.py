@@ -1,9 +1,11 @@
 """Check scoped agent telemetry against the live message builder."""
 
 import asyncio
+import json
 import struct
 from pathlib import Path
 from unittest.mock import Mock
+from unittest.mock import patch
 
 import pytest
 from common.f1_capture.binary_writer import BinaryWriter
@@ -14,10 +16,15 @@ from langchain_core.messages import ToolMessage
 from neuro_san.internals.run_context.langchain.llms.default_llm_factory import DefaultLlmFactory
 from neuro_san.internals.run_context.langchain.llms.langchain_llm_resources import LangChainLlmResources
 
-from telemetry_server.agent_telemetry import TELEMETRY_READER_KEY
+from telemetry_server.agent_telemetry_history import TELEMETRY_READER_KEY
+from telemetry_server.agent_telemetry_history import AgentTelemetryHistory
 from telemetry_server.agents.damage_agent import DamageAgent
 from telemetry_server.agents.race_engineer_agent import RaceEngineerAgent
 from telemetry_server.dispatch.base_agent_dispatcher import BaseAgentDispatcher
+from telemetry_server.live_leaderboard_tool import LiveLeaderboardTool
+from telemetry_server.race_telemetry_tool import RaceTelemetryTool
+from telemetry_server.race_tools import LIVE_LEADERBOARD_KEY
+from telemetry_server.race_tools import RACE_LOOKUP_KEY
 from telemetry_server.race_tools import RaceTools
 from telemetry_server.telemetry_server import TelemetryServer
 
@@ -25,11 +32,35 @@ from telemetry_server.telemetry_server import TelemetryServer
 class TestRecentTelemetryIntegration:
     """Check battery freshness and tool context isolation."""
 
+    def test_coded_tools_handle_null_questions_and_invalid_positions(self):
+        """Validate model input before making the lookup on the telemetry loop."""
+        async def lookup():
+            loop = asyncio.get_running_loop()
+            race = RaceTools()
+            flags = loop.create_future()
+            flags.set_result(race.telemetry_report("flags", ""))
+            read_flags = Mock(return_value=flags)
+            result = await RaceTelemetryTool().async_invoke(
+                {"topic": "flags", "question": None}, {RACE_LOOKUP_KEY: read_flags},
+            )
+            read_flags.assert_called_once_with("flags", "")
+            assert json.loads(result).get("status") == "ok"
+            read_board = Mock()
+            for position in ("1", True, 0, 25):
+                result = await LiveLeaderboardTool().async_invoke(
+                    {"position": position}, {LIVE_LEADERBOARD_KEY: read_board},
+                )
+                assert json.loads(result).get("status") == "position_unavailable"
+            read_board.assert_not_called()
+
+        asyncio.run(lookup())
+
     @pytest.mark.parametrize("stored,expected", [(2_400_000, 60), (None, None)])
     def test_battery_and_freshness(self, stored, expected):
-        server = TelemetryServer()
         now = [0.0]
-        server.agent_telemetry._clock = lambda: now[0]
+        history = AgentTelemetryHistory(clock=lambda: now[0])
+        with patch("telemetry_server.telemetry_server.AgentTelemetryHistory", return_value=history):
+            server = TelemetryServer()
         header = {"m_packetFormat": 2025, "m_sessionUID": 1, "m_playerCarIndex": 0,
                   "m_sessionTime": 1.0, "m_overallFrameIdentifier": 1}
         status = {"m_ersStoreEnergy": stored} if stored is not None else {"m_drsAllowed": 1}
@@ -54,6 +85,12 @@ class TestRecentTelemetryIntegration:
         """Build a frame inside the event loop used by the dispatchers."""
         server.message_builder.build()
 
+    async def _dispatch(self, dispatcher, message):
+        """Run a driver or specialist message through the batch dispatcher."""
+        dispatcher.queue([message])
+        dispatcher.batch_handle.cancel()
+        await dispatcher.flush()
+
     def test_reader_lifetime(self):
         agent = Mock()
         agent.conversation_state = {"sly_data": None}
@@ -65,16 +102,27 @@ class TestRecentTelemetryIntegration:
         agent.process_messages.side_effect = process
         dispatcher = BaseAgentDispatcher(agent, 1, "test", lambda: 0)
         dispatcher.telemetry_reader_fn = lambda: lambda: {"status": "unavailable"}
-        assert asyncio.run(dispatcher._run_agent(["test"])) == "Copy"
+        asyncio.run(self._dispatch(dispatcher, "test"))
+        agent.process_messages.assert_called_once_with(["test"])
         assert agent.conversation_state["sly_data"] is None
 
     def test_existing_2025_team_and_routing_are_preserved(self):
         manager = TelemetryServer().dispatch_manager
-        names = [name for name, _, _ in manager._agent_defs()]
-        assert names == ["DamageAgent", "TyresAgent", "PowerUnitAgent", "RaceEngineerAgent"]
-        assert manager.race_engineer._split_response(
+        module = "telemetry_server.dispatch.agent_dispatch_manager."
+        with (
+            patch(module + "DamageAgent"), patch(module + "TyresAgent"),
+            patch(module + "PowerUnitAgent"), patch(module + "RaceEngineerAgent"),
+        ):
+            manager.init_agents()
+        assert all(item.agent for item in (manager.damage, manager.tyres, manager.pu, manager.race_engineer))
+        manager.race_engineer.agent.process_messages.return_value = (
             "To Fernando: Box this lap.\nTo Damage Engineer: Check the wing."
-        ) == ["To Fernando: Box this lap.", "To Damage Engineer: Check the wing."]
+        )
+        asyncio.run(self._dispatch(manager.race_engineer, "What is the plan?"))
+        assert [message.get("text") for message in manager.race_engineer.responses_log] == [
+            "To Fernando: Box this lap.", "To Damage Engineer: Check the wing.",
+        ]
+        assert manager.damage.pending == ["From Race Engineer: Check the wing."]
 
     @pytest.mark.parametrize("rules,expected", [
         (None, "Live aero data is unavailable."),
@@ -127,7 +175,7 @@ class TestRecentTelemetryIntegration:
             """Request one real coded-tool call."""
 
             def bind_tools(self, tools, **kwargs):
-                assert any(tool.name == "recent_telemetry" for tool in tools)
+                assert any(tool.name == "recent_telemetry_tool" for tool in tools)
                 return self
 
             def _generate(self, messages, *args, **kwargs):
@@ -135,7 +183,7 @@ class TestRecentTelemetryIntegration:
                 return super()._generate(messages, *args, **kwargs)
 
         model = ScriptedModel(responses=[
-            AIMessage(content="", tool_calls=[{"name": "recent_telemetry", "args": {},
+            AIMessage(content="", tool_calls=[{"name": "recent_telemetry_tool", "args": {},
                                                 "id": "read-1", "type": "tool_call"}]),
             AIMessage(content="Brake temperature peaked."),
         ])
@@ -145,8 +193,8 @@ class TestRecentTelemetryIntegration:
         dispatcher.reinit(DamageAgent())
         server.agent_telemetry.record_reports("damage_engineer", ["ALERT WARNING Brake temperature peaked."])
         try:
-            answer = asyncio.run(dispatcher._run_agent(["Check brake temperature."]))
-            assert answer == "Brake temperature peaked."
+            asyncio.run(self._dispatch(dispatcher, "Check brake temperature."))
+            assert dispatcher.response == "Brake temperature peaked."
             assert any(isinstance(message, ToolMessage) for message in model_inputs[-1])
             assert dispatcher.agent.conversation_state.get("sly_data") is None
         finally:
@@ -181,8 +229,8 @@ class TestRecentTelemetryIntegration:
         manager = server.dispatch_manager
         manager.race_engineer.reinit(RaceEngineerAgent())
         try:
-            answer = asyncio.run(manager.race_engineer._run_agent(["From Fernando: Is DRS available?"]))
-            assert answer == "To Fernando: DRS is available."
-            assert {"recent_telemetry", "live_leaderboard", "race_info", "deployment_info"} <= seen
+            asyncio.run(self._dispatch(manager.race_engineer, "From Fernando: Is DRS available?"))
+            assert manager.race_engineer.responses_log[-1].get("text") == "To Fernando: DRS is available."
+            assert {"recent_telemetry_tool", "live_leaderboard", "race_info", "deployment_info"} <= seen
         finally:
             manager.race_engineer.agent.session.close()

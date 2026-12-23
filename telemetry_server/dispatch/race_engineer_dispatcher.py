@@ -37,14 +37,16 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
         self.responses_log: list[dict] = []
         # Set after construction via set_specialist_dispatchers()
         self._specialist_dispatchers: dict[str, tuple[BaseAgentDispatcher, list[dict]]] = {}
-        self.race_tools = None
+        self.race_tools: RaceTools | None = None
         self._speech_callback: Callable[[str], None] | None = None
         self._voice_reply_callback: Callable[[str, int], None] | None = None
         self._active_voice_turn: int | None = None
         self._voice_followup_turn: int | None = None
         self._voice_messages: dict[str, int] = {}
 
-    def set_speech_callback(self, speak, speak_driver_reply) -> None:
+    def set_speech_callback(
+        self, speak: Callable[[str], None] | None, speak_driver_reply: Callable[[str, int], None] | None,
+    ) -> None:
         """Bind nonblocking audio output callbacks."""
         self._speech_callback = speak
         self._voice_reply_callback = speak_driver_reply
@@ -70,15 +72,16 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
         context = super()._tool_context()
         loop = asyncio.get_running_loop()
 
-        if self.race_tools is not None:
-            async def read(fn, *args):
+        if (race_tools := self.race_tools) is not None:
+            # Run synchronous lookups on the telemetry loop while the agent runs in its worker thread.
+            async def read(fn: Callable[..., dict], *args: Any) -> dict:
                 return fn(*args)
 
             context[LIVE_LEADERBOARD_KEY] = lambda: asyncio.run_coroutine_threadsafe(
-                read(self.race_tools.live_leaderboard_report), loop,
+                read(race_tools.live_leaderboard_report), loop,
             )
             context[RACE_LOOKUP_KEY] = lambda topic, question: asyncio.run_coroutine_threadsafe(
-                read(self.race_tools.telemetry_report, topic, question,
+                read(race_tools.telemetry_report, topic, question,
                      RaceTools.RACE_INFO_TOPICS | RaceTools.STRATEGY_TOPICS), loop,
             )
         return context

@@ -17,5 +17,8 @@ class RaceTelemetryTool(CodedTool):
         if not callable(read):
             return json.dumps({"status": "unavailable"})
         args = args or {}
-        result = await asyncio.wrap_future(read(args.get("topic", ""), args.get("question", "")))
+        topic, question = args.get("topic"), args.get("question")
+        if not isinstance(topic, str):
+            return json.dumps({"status": "topic_unavailable"})
+        result = await asyncio.wrap_future(read(topic, question if isinstance(question, str) else ""))
         return json.dumps(result, ensure_ascii=False)

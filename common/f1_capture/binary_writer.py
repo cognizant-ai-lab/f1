@@ -1,5 +1,5 @@
 """
-Writes raw F1 25 UDP datagrams to a binary capture file.
+Writes raw F1 UDP datagrams to a binary capture file.
 
 File format (per frame):
     [uint64  timestamp_ns]   — wall-clock time in nanoseconds (time.time_ns)
@@ -19,6 +19,7 @@ Usage:
 import struct
 import time
 from pathlib import Path
+from typing import BinaryIO
 
 # Frame header: uint64 timestamp_ns + uint16 payload_length = 10 bytes
 _FRAME_HEADER = struct.Struct("<QH")
@@ -27,24 +28,24 @@ _FRAME_HEADER = struct.Struct("<QH")
 class BinaryWriter:
     """Captures raw UDP datagrams to a binary file with timestamps."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path) -> None:
         """Initialize the writer.
 
         Args:
             path: Output file path. Parent directories are created automatically.
         """
         self._path = path
-        self._file = None
+        self._file: BinaryIO | None = None
 
     @property
     def path(self) -> Path:
         """The output file path."""
         return self._path
 
-    def open(self) -> None:
-        """Open the file for writing. Creates parent directories if needed."""
+    def open(self, *, append: bool = False) -> None:
+        """Open the file for writing or appending. Create parent directories if needed."""
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._file = open(self._path, "wb")
+        self._file = self._path.open("ab" if append else "wb")
 
     def write(self, datagram: bytes, timestamp_ns: int | None = None) -> None:
         """Write one UDP datagram with a timestamp.

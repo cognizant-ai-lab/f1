@@ -93,7 +93,11 @@ Each specialist agent (`telemetry_server/agents/*_agent.py`) uses `AgentSessionF
 
 ### Telemetry parsing
 
-`common.f1_decoder.PacketDecoder` decodes all 16 F1 25 UDP packet types into nested Python dicts (keyed by `m_packetId`). `TelemetryStateAdapter` (`telemetry_server/telemetry_state_adapter.py`) translates the decoded state into the flat camelCase dicts consumed by the WebSocket JSON messages and alert system. Packet ID 6 (Car Telemetry) is the trigger packet — when received, the server builds and broadcasts the full JSON message. Live capture and replay use `.f1bin` binary format via `common.f1_capture`.
+`common.f1_decoder.PacketDecoder` supports both the 2025 and 2026 UDP formats.
+The packet header identifies the UDP format and packet type.
+`TelemetryStateAdapter` converts decoded packets into the fields used by the WebSocket feed and the alert system.
+The server sends a WebSocket update when it receives packet 6 (Car Telemetry).
+Live capture and replay use the `.f1bin` format through `common.f1_capture`.
 
 ### Frontend patterns
 
@@ -151,3 +155,8 @@ Each specialist agent (`telemetry_server/agents/*_agent.py`) uses `AgentSessionF
 
 - `OPENAI_API_KEY` — required for LLM calls
 - `AGENT_MANIFEST_FILE` — defaults to `registries/manifest.hocon`
+- `F1_WHEEL_BINDINGS_FILE` — optional wheel profile. See [Registry tools](docs/registry_tools.md).
+- `RACE_VOICE_ENABLED` — defaults to `false`. Install `requirements-voice.txt` and set it to `true` to enable radio.
+- `RACE_LIVE_VOICE` — defaults to `marin`.
+- `RACE_MIC_DEVICE` — optional microphone index or device name.
+- `RACE_WHEEL_DEVICE_ID` — optional zero-based Windows joystick ID.
