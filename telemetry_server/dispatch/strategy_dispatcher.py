@@ -13,42 +13,53 @@ class StrategyDispatcher(BaseAgentDispatcher):
 
     TRACK_LIMIT_DELAY = 0.5
     STRAIGHT_MODE_LEAD = 3.0
-    MIN_STRAIGHT_MODE_LEAD = 2.0
+    MIN_STRAIGHT_MODE_LEAD = 1.7
     RADIO_LEAD_ADJUSTMENT = 1.0
+    ZONE_MATCH_DISTANCE = 50.0
 
     def __init__(self, agent, session_time_fn, race_engineer, race_tools):
         super().__init__(agent, self.TRACK_LIMIT_DELAY, "StrategyAgent", session_time_fn)
         self._race_engineer = race_engineer
         self._race_tools = race_tools
         self._straight_mode_lap: int | None = None
-        self._straight_mode_window: tuple[object, float, float] | None = None
+        self._straight_mode_window: tuple[object, float, float, float] | None = None
+        self._announced_zones: list[float] = []
 
     def update_straight_mode(self, lap: int) -> None:
-        """Give one pre-zone reminder per lap when the telemetry gives enough notice."""
-        seconds = self._race_tools.straight_mode_eta()
-        now = monotonic()
-        if seconds is None or not 0 < seconds <= self.STRAIGHT_MODE_LEAD:
+        """Give one reminder per approaching Straight Mode zone when there is enough notice."""
+        if lap != self._straight_mode_lap:
+            self._straight_mode_lap = lap
+            self._announced_zones.clear()
+            self._straight_mode_window = None
+        approach = self._race_tools.straight_mode_approach()
+        if approach is None:
             self._straight_mode_window = None
             return
-        if lap != self._straight_mode_lap:
+        seconds, target, length = approach
+        if not 0 < seconds <= self.STRAIGHT_MODE_LEAD:
             self._straight_mode_window = None
+            return
+        now = monotonic()
         window = self._straight_mode_window
         if window is not None:
-            token, crossing, _ = window
-            self._straight_mode_window = (token, min(crossing, now + seconds), now + 0.5)
-            return
-        if lap == self._straight_mode_lap or seconds < self.MIN_STRAIGHT_MODE_LEAD:
+            token, crossing, _, previous_target = window
+            if self._same_zone(previous_target, target, length):
+                self._straight_mode_window = (token, min(crossing, now + seconds), now + 0.5, previous_target)
+                return
+            self._straight_mode_window = None
+        if (seconds < self.MIN_STRAIGHT_MODE_LEAD
+                or any(self._same_zone(previous, target, length) for previous in self._announced_zones)):
             return
         token = object()
-        self._straight_mode_lap = lap
-        self._straight_mode_window = (token, now + seconds, now + 0.5)
+        self._announced_zones.append(target)
+        self._straight_mode_window = (token, now + seconds, now + 0.5, target)
 
         # Voice checks the same window before starting synthesis and during playback.
         def still_ahead() -> bool:
             current = self._straight_mode_window
             if current is None:
                 return False
-            cue_token, crossing, fresh_until = current
+            cue_token, crossing, fresh_until, _ = current
             return cue_token is token and monotonic() < min(crossing, fresh_until)
 
         spoken_seconds = max(1, round(seconds - self.RADIO_LEAD_ADJUSTMENT))
@@ -57,10 +68,17 @@ class StrategyDispatcher(BaseAgentDispatcher):
             f"Switch on Straight Mode in {spoken_seconds} {unit}.", still_ahead,
         )
 
+    @classmethod
+    def _same_zone(cls, first: float, second: float, length: float) -> bool:
+        """Match a zone across small position changes and the lap boundary."""
+        distance = abs(first - second)
+        return min(distance, length - distance) < cls.ZONE_MATCH_DISTANCE
+
     def reset(self) -> None:
         """Discard strategy updates and Straight Mode cues at a session reset."""
         self._straight_mode_lap = None
         self._straight_mode_window = None
+        self._announced_zones.clear()
         super().reset()
 
     def _tool_context(self) -> dict:

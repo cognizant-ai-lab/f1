@@ -141,8 +141,8 @@ class RaceTools:
             (1, 2.0), (2, 0.45), (6, 0.35), (7, 0.75), (10, 2.5), (16, 0.75),
         )}
 
-    def straight_mode_eta(self) -> float | None:
-        """Estimate seconds to the player's next confirmed Straight Mode activation point."""
+    def straight_mode_approach(self) -> tuple[float, float, float] | None:
+        """Return time to the Straight Mode zone, its lap position, and the track length."""
         packets = self.coaching_packets()
         session, lap, car, status, extra = (packets.get(kind, {}) for kind in (1, 2, 6, 7, 16))
         player = car.get("m_playerCarIndex", 255)
@@ -165,12 +165,14 @@ class RaceTools:
             return None
         speed = car_data[player].get("m_speed", 0) / 3.6
         distance = aero.get("m_activeAeroActivationDistance", 0)
-        if speed < 25 or not 0 < distance < 1000:
+        length = session.get("m_trackLength", 0)
+        lap_distance = driving.get("m_lapDistance", -1)
+        if speed < 25 or not 0 < distance < 1000 or not 0 <= lap_distance < length:
             return None
         age = car.get("m_sessionTime", 0) - extra.get("m_sessionTime", float("-inf"))
         if not -0.25 <= age <= 0.35:
             return None
-        return distance / speed - max(0.0, age)
+        return distance / speed - max(0.0, age), (lap_distance + distance) % length, length
 
     def front_wing_rewind(self) -> bool | None:
         """Check for a destroyed wing in an active session with Flashbacks enabled."""

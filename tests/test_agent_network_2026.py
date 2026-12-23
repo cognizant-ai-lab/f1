@@ -204,7 +204,7 @@ class TestAgentNetwork2026:
 
         asyncio.run(drive())
 
-    def test_straight_mode_reminder_uses_live_approach_once_per_lap(self):
+    def test_straight_mode_reminder_uses_live_approach_once_per_zone(self):
         """Use the real strategy and radio path with a simulated activation countdown."""
         async def drive():
             server = TelemetryServer()
@@ -214,13 +214,16 @@ class TestAgentNetwork2026:
             timed_speech = Mock()
             manager.race_engineer.set_speech_callback(Mock(), Mock(), timed_speech)
             header = {"m_packetFormat": 2026, "m_sessionUID": 1, "m_playerCarIndex": 0, "m_sessionTime": 5.0}
-            server.store_packet(1, {**header, "m_sessionType": 10, "m_safetyCarStatus": 0, "m_weather": 0})
+            server.store_packet(1, {
+                **header, "m_sessionType": 10, "m_safetyCarStatus": 0, "m_weather": 0, "m_trackLength": 5000,
+            })
             server.store_packet(7, {**header, "m_carStatusData": [{"m_vehicleFIAFlags": 0}]})
             aero = {"m_2026Regulations": 1, "m_activeAeroMode": 0, "m_activeAeroAvailable": 0}
 
             # Send the same packet types used by the telemetry input during a live lap.
-            def approach(lap_number: int, distance: int, *, available: int = 0) -> None:
-                lap = {"m_currentLapNum": lap_number, "m_resultStatus": 2, "m_driverStatus": 1, "m_pitStatus": 0}
+            def approach(lap_number: int, distance: int, *, position: float = 100.0, available: int = 0) -> None:
+                lap = {"m_currentLapNum": lap_number, "m_resultStatus": 2, "m_driverStatus": 1, "m_pitStatus": 0,
+                       "m_lapDistance": position}
                 server.store_packet(2, {**header, "m_lapData": [lap]})
                 server.store_packet(16, {**header, "m_carTelemetry2Data": [
                     {**aero, "m_activeAeroActivationDistance": distance, "m_activeAeroAvailable": available},
@@ -228,26 +231,33 @@ class TestAgentNetwork2026:
                 server.store_packet(6, {**header, "m_carTelemetryData": [{"m_speed": 216}]})
                 server.message_builder._update_strategy(server.state)
 
-            approach(1, 240)
-            timed_speech.assert_not_called()
-            approach(1, 60)
-            timed_speech.assert_not_called()
-            approach(1, 180)
-            cue, still_current = timed_speech.call_args.args
-            assert cue == "Switch on Straight Mode in 2 seconds."
-            assert still_current()
-            assert manager.race_engineer.responses_log[-1].get("text") == f"To Fernando: {cue}"
-            approach(1, 0, available=1)
-            assert not still_current()
-            approach(1, 180)
-            timed_speech.assert_called_once()
-            server.store_packet(7, {**header, "m_carStatusData": [{"m_vehicleFIAFlags": 3}]})
-            approach(2, 180)
-            timed_speech.assert_called_once()
-            server.store_packet(7, {**header, "m_carStatusData": [{"m_vehicleFIAFlags": 1}]})
-            approach(2, 180)
-            assert timed_speech.call_count == 2
-            assert not still_current()
+            with patch("telemetry_server.dispatch.strategy_dispatcher.monotonic", return_value=0.0) as clock:
+                approach(1, 240)
+                timed_speech.assert_not_called()
+                approach(1, 60)
+                timed_speech.assert_not_called()
+                approach(1, 180)
+                cue, still_current = timed_speech.call_args.args
+                assert cue == "Switch on Straight Mode in 2 seconds."
+                assert still_current()
+                assert manager.race_engineer.responses_log[-1].get("text") == f"To Fernando: {cue}"
+                approach(1, 0, available=1)
+                assert not still_current()
+                clock.return_value = 4.0
+                approach(1, 180)
+                timed_speech.assert_called_once()
+                server.store_packet(7, {**header, "m_carStatusData": [{"m_vehicleFIAFlags": 3}]})
+                approach(1, 180, position=1100.0)
+                timed_speech.assert_called_once()
+                server.store_packet(7, {**header, "m_carStatusData": [{"m_vehicleFIAFlags": 1}]})
+                approach(1, 180, position=1100.0)
+                assert timed_speech.call_count == 2
+                clock.return_value = 8.0
+                approach(1, 180, position=2200.0)
+                assert timed_speech.call_count == 3
+                clock.return_value = 60.0
+                approach(2, 180)
+                assert timed_speech.call_count == 4
             manager.strategy.reset()
 
         asyncio.run(drive())
