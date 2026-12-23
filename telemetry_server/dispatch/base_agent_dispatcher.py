@@ -88,15 +88,14 @@ class BaseAgentDispatcher:
         agent = self.agent
         state = getattr(agent, "conversation_state", None)
         context = self._tool_context() if isinstance(state, dict) else {}
-        if not context:
-            return await asyncio.to_thread(agent.process_messages, messages)
-        state.update(sly_data={**(state.get("sly_data") or {}), **context})
+        if context and isinstance(state, dict):
+            state.update(sly_data={**(state.get("sly_data") or {}), **context})
         try:
             return await asyncio.to_thread(agent.process_messages, messages)
         finally:
             updated_state = getattr(agent, "conversation_state", {})
             data = updated_state.get("sly_data")
-            if isinstance(data, dict):
+            if context and isinstance(data, dict):
                 for key, value in context.items():
                     if data.get(key) is value:
                         data.pop(key)

@@ -31,14 +31,14 @@ class RaceTools:
         """Initialize session lookups with a receipt clock and timing processor."""
         self._clock = clock
         self._timing = timing if timing is not None else TimingProcessor()
-        self._session = None
+        self._session: tuple[int | None, int | None] | None = None
         self._packets: dict[int, tuple[float, dict]] = {}
         self._lap_histories: dict[int, dict] = {}
-        self._fastest_event = None
-        self._events = deque(maxlen=64)
-        self._last_flashback = None
-        self._aero_drop = None
-        self._throttle_lift = None
+        self._fastest_event: tuple[int, int] | None = None
+        self._events: deque[tuple[float, dict]] = deque(maxlen=64)
+        self._last_flashback: int | None = None
+        self._aero_drop: tuple[int, float, float] | None = None
+        self._throttle_lift: tuple[int, float, float] | None = None
 
     def ingest(self, packet_id: int, packet: dict) -> bool:
         """Update the strategist after each decoded live or replay packet."""
@@ -150,7 +150,7 @@ class RaceTools:
     def _max_cars(self) -> int:
         """Use the decoder limit for the current packet format."""
         packet_format = self._session[0] if self._session else 2025
-        return MAX_CARS_BY_FORMAT.get(packet_format, MAX_CARS_2025)
+        return MAX_CARS_BY_FORMAT.get(packet_format or 2025, MAX_CARS_2025)
 
     def _name(self, index: int) -> str:
         """Return the driver name or a car-slot label."""
@@ -267,7 +267,7 @@ class RaceTools:
                 return "You're leading."
             gap = player.get("gapToLeaderMs")
             return f"You're {gap / 1000:.1f} seconds off the lead." if gap else "Gap to the leader is unavailable."
-        directions = ("ahead", "behind")
+        directions: tuple[str, ...] = ("ahead", "behind")
         if "ahead" in question and "behind" not in question:
             directions = ("ahead",)
         elif "behind" in question and "ahead" not in question:
@@ -317,9 +317,9 @@ class RaceTools:
             if event.get("m_eventStringCode") == "SCAR" and event.get("eventType") in (2, 3):
                 break
         safety = {1: "Safety car.", 2: "Virtual safety car.", 3: "Formation lap."}
-        if safety_status := safety.get(session.get("m_safetyCarStatus")):
+        if safety_status := safety.get(session.get("m_safetyCarStatus", 0)):
             return safety_status
-        flag = self._car(7, "m_carStatusData").get("m_vehicleFIAFlags")
+        flag = self._car(7, "m_carStatusData").get("m_vehicleFIAFlags", -1)
         return {0: "No flag reported for your car.", 1: "Green flag.", 2: "Blue flag.",
                 3: "Yellow flag."}.get(flag, "Live flag data is unavailable.")
 
@@ -330,13 +330,13 @@ class RaceTools:
             if extra.get("m_activeAeroMode") == 1:
                 return "Active aero is in straight mode."
             return {0: "Straight Mode is unavailable.", 1: "Straight Mode is available."}.get(
-                extra.get("m_activeAeroAvailable"), "Live Straight Mode availability is unavailable.",
+                extra.get("m_activeAeroAvailable", -1), "Live Straight Mode availability is unavailable.",
             )
         if self._session and self._session[0] == 2026 and extra.get("m_2026Regulations") != 0:
             return "Live aero data is unavailable."
         if self._car(6, "m_carTelemetryData").get("m_drs") == 1:
             return "DRS is open."
-        allowed = self._car(7, "m_carStatusData").get("m_drsAllowed")
+        allowed = self._car(7, "m_carStatusData").get("m_drsAllowed", -1)
         return {0: "DRS is unavailable.", 1: "DRS is available."}.get(
             allowed, "Live DRS data is unavailable.",
         )
@@ -398,7 +398,7 @@ class RaceTools:
             "pit lane": "You're in the pit lane.",
             "pit area": "You're in the pit area.",
             "on track": "You're clear of the pits.",
-        }.get(location, "Live pit status is unavailable.")
+        }.get(location or "", "Live pit status is unavailable.")
 
     def _answer_lap(self, question: str) -> str:
         """Report the requested lap time."""

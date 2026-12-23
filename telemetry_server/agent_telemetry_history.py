@@ -42,11 +42,11 @@ class AgentTelemetryHistory:
         self._clock = clock
         self._lock = Lock()
         self._generation = 0
-        self._identity = None
-        self._minimum_frame = None
-        self._last_session_time = None
-        self._frames = deque(maxlen=MAX_WINDOW_SECONDS + 1)
-        self._reports: dict[str, deque] = {}
+        self._identity: tuple | None = None
+        self._minimum_frame: int | None = None
+        self._last_session_time: float | None = None
+        self._frames: deque[tuple[float, float, str, dict]] = deque(maxlen=MAX_WINDOW_SECONDS + 1)
+        self._reports: dict[str, deque[tuple[float, str]]] = {}
 
     @staticmethod
     def _context(packet: dict) -> tuple:
