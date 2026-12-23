@@ -89,7 +89,7 @@ class WebSocketServer:
         return websockets.serve(self.handler, self.host, self.port)
 
     def _update_typing_state(self) -> None:
-        """Prevent the Space key from recording while a radio input is focused."""
+        """Prevent keyboard recording while a radio input is focused."""
         voice = self._voice_io_fn() if self._voice_io_fn else None
         if voice is not None:
             voice.set_keyboard_blocked(bool(self._typing_clients))

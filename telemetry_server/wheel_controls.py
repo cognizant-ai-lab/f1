@@ -1,4 +1,4 @@
-"""Answer wheel binding questions from an explicitly configured profile."""
+"""Answer control questions from the keyboard preset or a configured wheel profile."""
 
 import logging
 import os
@@ -9,7 +9,10 @@ logger = logging.getLogger(__name__)
 
 
 class WheelControls:
-    """Look up controls in a configured Markdown table."""
+    """Look up controls in the active Markdown table."""
+
+    KEYBOARD_PTT_KEY = "T"
+    _DEFAULT_PROFILE = Path(__file__).resolve().parents[1] / "registries" / "keyboard_bindings.md"
 
     PTT_BUTTON = 3
 
@@ -18,6 +21,8 @@ class WheelControls:
         "Activate / Deactivate DRS / S Mode": ("drs", "d r s", "active aero", "s mode", "straight mode"),
         "Push to Talk": ("ptt", "push to talk", "talk to the engineer"),
         "MFD (Multi-Functional Display)": ("mfd", "m f d", "multifunction display"),
+        "Radio / Voice Commands": ("radio", "voice commands", "ptt", "push to talk", "talk to the engineer"),
+        "Brake/Reverse": ("brake", "reverse"),
         "Pit Limiter": ("pit speed limiter",),
         "Gear Up": ("shift up", "upshift"),
         "Gear Down": ("shift down", "downshift"),
@@ -35,15 +40,14 @@ class WheelControls:
         question = transcript.lower().replace("’", "'")
         words = f" {cls._words(question)} "
         if any(phrase in words for phrase in (" push to talk ", " ptt ", " talk to the engineer ")):
-            return (f"When voice is enabled, hold wheel button {cls.PTT_BUTTON} if a wheel is detected; "
-                    "otherwise hold Space. Release to send.")
-        path = os.environ.get("F1_WHEEL_BINDINGS_FILE", "").strip()
-        if not path:
-            return None
+            return (f"When voice is enabled, hold {cls.KEYBOARD_PTT_KEY} on the keyboard "
+                    f"or button {cls.PTT_BUTTON} on a detected wheel. Release to send.")
+        profile = os.environ.get("F1_WHEEL_BINDINGS_FILE", "").strip()
+        path = Path(profile) if profile else cls._DEFAULT_PROFILE
         try:
-            reference = Path(path).read_text(encoding="utf-8")
+            reference = path.read_text(encoding="utf-8")
         except OSError as error:
-            logger.warning("Cannot read wheel bindings from %s: %s", path, error)
+            logger.warning("Cannot read control bindings from %s: %s", path, error)
             return None
 
         button = cls._BUTTON_NUMBER.search(question)
@@ -72,6 +76,8 @@ class WheelControls:
                             response = f"{name} is button {control}, the {position.lower()}."
                             if action == "Push to Talk":
                                 response += " Hold to speak and release to send."
+                        elif position == "Keyboard":
+                            response = f"{name} uses {control} on the keyboard."
                         else:
                             response = f"{name} uses the {control.lower()}."
         return response
