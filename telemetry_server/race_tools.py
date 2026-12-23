@@ -38,7 +38,7 @@ class RaceTools:
         self._events: deque[tuple[float, dict]] = deque(maxlen=64)
         self._last_flashback: int | None = None
         self._aero_drop: tuple[int, float, float] | None = None
-        self._throttle_lift: tuple[int, float, float] | None = None
+        self._throttle_lift: tuple[int, float] | None = None
 
     def ingest(self, packet_id: int, packet: dict) -> bool:
         """Update the strategist after each decoded live or replay packet."""
