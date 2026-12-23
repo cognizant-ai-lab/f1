@@ -202,8 +202,8 @@ Set `RACE_VOICE_ENABLED=true` and `OPENAI_API_KEY` in `.env` to enable push-to-t
 Hold Space to talk when you use a keyboard or game controller.
 When the server detects a wheel on Windows, hold wheel button 3 instead.
 Release the control to send your message.
-Each hold captures up to 15 seconds and sends the audio to GPT-Live.
-The race engineer replies with an AI-generated voice.
+Each hold captures up to 15 seconds and sends the audio to GPT-Live-1.2.
+The race engineer replies through GPT-Live-1.2 with Marin as the default voice.
 
 The server detects common wheel names.
 If it does not detect your wheel, set `RACE_WHEEL_DEVICE_ID` to its zero-based Windows joystick ID.

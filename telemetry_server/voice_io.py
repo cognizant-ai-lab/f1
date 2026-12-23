@@ -38,7 +38,7 @@ class VoiceIO:
 
     SAMPLE_RATE = INPUT_RATE
     OUTPUT_RATE = LIVE_OUTPUT_RATE
-    LIVE_MODEL = "gpt-live-1.1"
+    LIVE_MODEL = "gpt-live-1.2"
     WHEEL_PTT_BUTTON = WheelControls.PTT_BUTTON
 
     def __init__(self, race_engineer: Any, loop: asyncio.AbstractEventLoop) -> None:
