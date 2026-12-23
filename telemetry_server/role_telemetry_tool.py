@@ -1,6 +1,6 @@
 """Expose role-scoped telemetry to native Neuro SAN specialists."""
 
-from telemetry_server.agent_telemetry import TELEMETRY_READER_KEY
+from telemetry_server.agent_telemetry_history import TELEMETRY_READER_KEY
 from telemetry_server.recent_telemetry_tool import RecentTelemetryTool
 
 ROLE_READERS_KEY = "f1_role_telemetry_readers"

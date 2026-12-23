@@ -2,8 +2,11 @@
 
 from collections import deque
 from time import monotonic
+from typing import Callable
 
 from common.f1_structs.f1_constants import DRIVER_NAMES
+from common.f1_structs.f1_constants import MAX_CARS_2025
+from common.f1_structs.f1_constants import MAX_CARS_BY_FORMAT
 from common.f1_structs.f1_constants import PENALTY_TYPE_NAMES
 
 from telemetry_server.timing_processor import TimingProcessor
@@ -24,17 +27,18 @@ class RaceTools:
     STRATEGY_TOPICS = frozenset({"aero", "aero_control", "aero_change", "overtake", "overtake_control", "flags"})
     TELEMETRY_TOPICS = (RACE_INFO_TOPICS | STRATEGY_TOPICS) - {"wheel"}
 
-    def __init__(self, clock=monotonic, timing=None):
+    def __init__(self, clock: Callable[[], float] = monotonic, timing: TimingProcessor | None = None) -> None:
+        """Initialize session lookups with a receipt clock and timing processor."""
         self._clock = clock
         self._timing = timing if timing is not None else TimingProcessor()
-        self._session = None
-        self._packets = {}
-        self._lap_histories = {}
-        self._fastest_event = None
-        self._events = deque(maxlen=64)
-        self._last_flashback = None
-        self._aero_drop = None
-        self._throttle_lift = None
+        self._session: tuple[int | None, int | None] | None = None
+        self._packets: dict[int, tuple[float, dict]] = {}
+        self._lap_histories: dict[int, dict] = {}
+        self._fastest_event: tuple[int, int] | None = None
+        self._events: deque[tuple[float, dict]] = deque(maxlen=64)
+        self._last_flashback: int | None = None
+        self._aero_drop: tuple[int, float, float] | None = None
+        self._throttle_lift: tuple[int, float] | None = None
 
     def ingest(self, packet_id: int, packet: dict) -> bool:
         """Update the strategist after each decoded live or replay packet."""
@@ -56,7 +60,7 @@ class RaceTools:
         player = packet.get("m_playerCarIndex", 255)
         if packet_id == 11:
             car = packet.get("m_carIdx", 255)
-            if not 0 <= car < (24 if session[0] == 2026 else 22):
+            if not 0 <= car < self._max_cars():
                 return True
             previous_history = self._lap_histories.get(car)
             if (previous_history and frame is not None
@@ -85,7 +89,7 @@ class RaceTools:
             elif code == "FTLP":
                 car = packet.get("vehicleIdx", 255)
                 seconds = packet.get("lapTime", 0)
-                if 0 <= car < (24 if session[0] == 2026 else 22) and 0 < seconds < float("inf"):
+                if 0 <= car < self._max_cars() and 0 < seconds < float("inf"):
                     candidate = (round(seconds * 1000), car)
                     if self._fastest_event is None or candidate < self._fastest_event:
                         self._fastest_event = candidate
@@ -103,7 +107,7 @@ class RaceTools:
         self._packets[packet_id] = (now, packet)
         return True
 
-    def _observe_aero_transition(self, kind, previous, packet, received):
+    def _observe_aero_transition(self, kind: int, previous: dict, packet: dict, received: float) -> None:
         """Match a throttle lift and a Straight Mode dropout for the same driver."""
         player = packet.get("m_playerCarIndex", 255)
         when = packet.get("m_sessionTime")
@@ -120,7 +124,8 @@ class RaceTools:
         elif kind == 16 and old[player].get("m_activeAeroMode") == 1 and new[player].get("m_activeAeroMode") == 0:
             self._aero_drop = (player, when, received)
 
-    def _packet(self, packet_id, max_age=LIVE_SECONDS):
+    def _packet(self, packet_id: int, max_age: float | None = LIVE_SECONDS) -> dict:
+        """Find a recent packet for the current player."""
         entry = self._packets.get(packet_id)
         if entry and (max_age is None or self._clock() - entry[0] <= max_age):
             player = entry[1].get("m_playerCarIndex", 255)
@@ -129,13 +134,14 @@ class RaceTools:
                 return entry[1]
         return {}
 
-    def _car(self, packet_id, key):
+    def _car(self, packet_id: int, key: str) -> dict:
+        """Return the current player car from a packet array."""
         packet = self._packet(packet_id)
         cars = packet.get(key, [])
         index = packet.get("m_playerCarIndex", 255)
         return cars[index] if 0 <= index < len(cars) else {}
 
-    def coaching_packets(self):
+    def coaching_packets(self) -> dict[int, dict]:
         """Return data fresh enough for a near-term cue."""
         return {kind: self._packet(kind, max_age=age) for kind, age in (
             (1, 2.0), (2, 0.45), (6, 0.35), (7, 0.75), (10, 2.5), (16, 0.75),
@@ -161,7 +167,7 @@ class RaceTools:
                 or aero.get("m_drivingWrongWay") or aero.get("m_activeAeroMode") != 0
                 or aero.get("m_activeAeroAvailable") != 0):
             return None
-        if self._answer_flags("") not in ("No flag reported for your car.", "Green flag."):
+        if self._session_flag() is not None or self._car(7, "m_carStatusData").get("m_vehicleFIAFlags") not in (0, 1):
             return None
         speed = car_data[player].get("m_speed", 0) / 3.6
         distance = aero.get("m_activeAeroActivationDistance", 0)
@@ -174,29 +180,13 @@ class RaceTools:
             return None
         return distance / speed - max(0.0, age), (lap_distance + distance) % length, length
 
-    def front_wing_rewind(self) -> bool | None:
-        """Check for a destroyed wing in an active session with Flashbacks enabled."""
-        session = self._packet(1)
-        lap = self._car(2, "m_lapData")
-        if (
-            session.get("m_recoveryMode") != 1
-            or not session.get("m_sessionType")
-            or session.get("m_networkGame")
-            or session.get("m_isSpectating")
-            or lap.get("m_resultStatus") != 2
-        ):
-            return None
+    def _max_cars(self) -> int:
+        """Use the decoder limit for the current packet format."""
+        packet_format = self._session[0] if self._session else 2025
+        return MAX_CARS_BY_FORMAT.get(packet_format or 2025, MAX_CARS_2025)
 
-        damage = self._car(10, "m_carDamageData")
-        left = damage.get("m_frontLeftWingDamage")
-        right = damage.get("m_frontRightWingDamage")
-        if left == 100 or right == 100:
-            return True
-        if left is not None and right is not None:
-            return False
-        return None
-
-    def _name(self, index):
+    def _name(self, index: int) -> str:
+        """Return the driver name or a car-slot label."""
         people = self._packet(4, max_age=None).get("m_participants", [])
         if 0 <= index < len(people):
             participant = people[index]
@@ -207,17 +197,18 @@ class RaceTools:
                 return name
             if number := participant.get("m_raceNumber"):
                 return f"car {number}"
-        return f"car slot {index + 1}" if 0 <= index < 24 else "an unidentified car"
+        return f"car slot {index + 1}" if 0 <= index < self._max_cars() else "an unidentified car"
 
     @staticmethod
-    def _gap(car, prefix):
+    def _gap(car: dict, prefix: str) -> int | None:
+        """Combine the reported gap fields in milliseconds."""
         minutes = car.get(f"m_{prefix}MinutesPart")
         millis = car.get(f"m_{prefix}MSPart")
         if minutes is not None and millis is not None and minutes < 255 and millis < 60_000:
             return minutes * 60_000 + millis
         return None
 
-    def leaderboard(self):
+    def leaderboard(self) -> list[dict]:
         """Return race order by reported position, including car slots above 21."""
         packet = self._packet(2)
         cars = packet.get("m_lapData", [])
@@ -251,29 +242,33 @@ class RaceTools:
         return {"driver": self._name(car), "lapTimeMs": milliseconds}
 
     def live_leaderboard_report(self) -> dict:
+        """Return standings and the fastest valid lap for the agent tool."""
         standings = self.leaderboard()
         fields = ("position", "driver", "isPlayer", "currentLap", "gapAheadMs", "gapToLeaderMs")
-        rows = [{field: car[field] for field in fields} for car in standings]
+        rows = [{field: car.get(field) for field in fields} for car in standings]
         fastest = self.fastest_lap()
         if not rows and not fastest:
             return {"status": "unavailable"}
         result: dict[str, object] = {"status": "ok", "standings": rows}
         if fastest:
-            result["fastestLap"] = fastest
+            result.update(fastestLap=fastest)
         return result
 
-    def nearby(self):
+    def nearby(self) -> dict:
         """Use adjacent race positions and each trailing car's own UDP gap."""
         board = self.leaderboard()
-        player = next((car for car in board if car["isPlayer"]), None)
+        player = next((car for car in board if car.get("isPlayer")), None)
         if player is None:
             return {}
-        positions = {car["position"]: car for car in board}
-        return {"player": player, "ahead": positions.get(player["position"] - 1),
-                "behind": positions.get(player["position"] + 1)}
+        positions = {car.get("position"): car for car in board}
+        return {"player": player, "ahead": positions.get(player.get("position", 0) - 1),
+                "behind": positions.get(player.get("position", 0) + 1)}
 
     def lookup(self, topic: str, question: str) -> str | None:
         """Read a specific telemetry or wheel topic."""
+        if not isinstance(topic, str):
+            return None
+        question = question if isinstance(question, str) else ""
         if topic == "wheel":
             return WheelControls.answer(question)
         if topic in self.TELEMETRY_TOPICS:
@@ -282,7 +277,7 @@ class RaceTools:
 
     def telemetry_report(self, topic: str, question: str, allowed_topics: frozenset[str] | None = None) -> dict:
         """Return the live reading for a topic available to the caller."""
-        if allowed_topics is not None and topic not in allowed_topics:
+        if not isinstance(topic, str) or (allowed_topics is not None and topic not in allowed_topics):
             return {"status": "topic_unavailable"}
         if answer := self.lookup(topic, question):
             return {"status": "ok", "answer": answer}
@@ -294,39 +289,41 @@ class RaceTools:
         prefix = f"{minutes} minute{'s' if minutes != 1 else ''} " if minutes else ""
         return f"{prefix}{remainder / 1000:.3f} seconds"
 
-    def _answer_nearby(self, question):
+    def _answer_nearby(self, question: str) -> str:
+        """Report adjacent cars and their gaps."""
         nearby = self.nearby()
         if not nearby:
             return "Nearby driver data is unavailable."
-        player = nearby["player"]
+        player = nearby.get("player", {})
         if "leader" in question:
-            if player["position"] == 1:
+            if player.get("position", 0) == 1:
                 return "You're leading."
-            gap = player["gapToLeaderMs"]
+            gap = player.get("gapToLeaderMs")
             return f"You're {gap / 1000:.1f} seconds off the lead." if gap else "Gap to the leader is unavailable."
-        directions = ("ahead", "behind")
+        directions: tuple[str, ...] = ("ahead", "behind")
         if "ahead" in question and "behind" not in question:
             directions = ("ahead",)
         elif "behind" in question and "ahead" not in question:
             directions = ("behind",)
         parts = []
         for direction in directions:
-            driver = nearby[direction]
+            driver = nearby.get(direction)
             if driver:
-                gap = player["gapAheadMs"] if direction == "ahead" else driver["gapAheadMs"]
+                gap = player.get("gapAheadMs") if direction == "ahead" else driver.get("gapAheadMs")
                 timing = f"{gap / 1000:.1f} seconds" if gap else "gap unavailable"
-                parts.append(f"{driver['driver']} {direction}, {timing}.")
-            elif direction == "ahead" and player["position"] == 1:
+                parts.append(f"{driver.get('driver', 'Unknown driver')} {direction}, {timing}.")
+            elif direction == "ahead" and player.get("position", 0) == 1:
                 parts.append("You're leading.")
             else:
                 parts.append(f"No car reported directly {direction}.")
         return " ".join(parts)
 
-    def _answer_incident(self, _question):
+    def _answer_incident(self, _question: str) -> str:
+        """Report recent collisions or retirements."""
         for timestamp, event in reversed(self._events):
             if self._clock() - timestamp > self.INCIDENT_SECONDS:
                 break
-            code = event["m_eventStringCode"]
+            code = event.get("m_eventStringCode")
             if code == "COLL":
                 first, second = (self._name(event.get(key, 255)) for key in ("vehicle1Idx", "vehicle2Idx"))
                 return f"Contact reported between {first} and {second}."
@@ -336,49 +333,57 @@ class RaceTools:
             return "Live incident data is unavailable."
         return "No recent collision or retirement reported."
 
-    def _answer_flags(self, _question):
+    def _session_flag(self) -> str | None:
+        """Return a session-wide flag that overrides the player's flag."""
         session = self._packet(1)
         for timestamp, event in reversed(self._events):
-            code = event["m_eventStringCode"]
+            code = event.get("m_eventStringCode")
             if code == "LGOT":
                 break
             if code in {"RDFL", "CHQF"} and (session or self._clock() - timestamp <= self.LIVE_SECONDS):
                 return "Red flag." if code == "RDFL" else "Chequered flag."
             if self._clock() - timestamp > self.LIVE_SECONDS:
                 continue
-            if event["m_eventStringCode"] == "SCAR" and event.get("eventType") in (0, 1):
+            if event.get("m_eventStringCode") == "SCAR" and event.get("eventType") in (0, 1):
                 if event.get("safetyCarType") in (1, 2):
-                    return "Safety car." if event["safetyCarType"] == 1 else "Virtual safety car."
-            if event["m_eventStringCode"] == "SCAR" and event.get("eventType") in (2, 3):
+                    return "Safety car." if event.get("safetyCarType") == 1 else "Virtual safety car."
+            if event.get("m_eventStringCode") == "SCAR" and event.get("eventType") in (2, 3):
                 break
         safety = {1: "Safety car.", 2: "Virtual safety car.", 3: "Formation lap."}
-        if session.get("m_safetyCarStatus") in safety:
-            return safety[session["m_safetyCarStatus"]]
-        flag = self._car(7, "m_carStatusData").get("m_vehicleFIAFlags")
+        return safety.get(session.get("m_safetyCarStatus", 0))
+
+    def _answer_flags(self, _question: str) -> str:
+        """Report race flags and safety car status."""
+        if session_flag := self._session_flag():
+            return session_flag
+        flag = self._car(7, "m_carStatusData").get("m_vehicleFIAFlags", -1)
         return {0: "No flag reported for your car.", 1: "Green flag.", 2: "Blue flag.",
                 3: "Yellow flag."}.get(flag, "Live flag data is unavailable.")
 
-    def _answer_aero(self, _question):
+    def _answer_aero(self, _question: str) -> str:
+        """Report aero status for the current car rules."""
         extra = self._car(16, "m_carTelemetry2Data")
         if extra.get("m_2026Regulations") == 1:
             if extra.get("m_activeAeroMode") == 1:
                 return "Active aero is in straight mode."
             return {0: "Straight Mode is unavailable.", 1: "Straight Mode is available."}.get(
-                extra.get("m_activeAeroAvailable"), "Live Straight Mode availability is unavailable.",
+                extra.get("m_activeAeroAvailable", -1), "Live Straight Mode availability is unavailable.",
             )
         if self._session and self._session[0] == 2026 and extra.get("m_2026Regulations") != 0:
             return "Live aero data is unavailable."
         if self._car(6, "m_carTelemetryData").get("m_drs") == 1:
             return "DRS is open."
-        allowed = self._car(7, "m_carStatusData").get("m_drsAllowed")
+        allowed = self._car(7, "m_carStatusData").get("m_drsAllowed", -1)
         return {0: "DRS is unavailable.", 1: "DRS is available."}.get(
             allowed, "Live DRS data is unavailable.",
         )
 
-    def _answer_aero_control(self, _question):
+    def _answer_aero_control(self, _question: str) -> str:
+        """Read the configured aero button."""
         return WheelControls.answer("straight mode") or "The aero button mapping is unavailable."
 
-    def _answer_aero_change(self, _question):
+    def _answer_aero_change(self, _question: str) -> str:
+        """Explain a recent Straight Mode dropout."""
         if self._car(16, "m_carTelemetry2Data").get("m_2026Regulations") != 1 or not self._aero_drop:
             return "I don’t have a recent Straight Mode change to explain."
         player, when, received = self._aero_drop
@@ -389,10 +394,12 @@ class RaceTools:
             return "Straight Mode dropped just after you lifted."
         return "Straight Mode dropped. The telemetry doesn’t confirm why."
 
-    def _answer_overtake_control(self, _question):
+    def _answer_overtake_control(self, _question: str) -> str:
+        """Read the configured Overtake button."""
         return WheelControls.answer("overtake") or "The Overtake button mapping is unavailable."
 
-    def _answer_overtake(self, _question):
+    def _answer_overtake(self, _question: str) -> str:
+        """Report game-reported Overtake status."""
         extra = self._car(16, "m_carTelemetry2Data")
         if extra.get("m_2026Regulations") == 1:
             if extra.get("m_overtakeActive") == 1:
@@ -410,7 +417,8 @@ class RaceTools:
                 return "Overtake is off. Check the game display for availability."
         return "Live Overtake Mode status is unavailable."
 
-    def _answer_pit_status(self, _question):
+    def _answer_pit_status(self, _question: str) -> str:
+        """Report the player pit status."""
         lap = self._car(2, "m_lapData")
         status = lap.get("m_pitStatus")
         location = None
@@ -427,9 +435,10 @@ class RaceTools:
             "pit lane": "You're in the pit lane.",
             "pit area": "You're in the pit area.",
             "on track": "You're clear of the pits.",
-        }.get(location, "Live pit status is unavailable.")
+        }.get(location or "", "Live pit status is unavailable.")
 
-    def _answer_lap(self, question):
+    def _answer_lap(self, question: str) -> str:
+        """Report the requested lap time."""
         lap = self._car(2, "m_lapData")
         key = "m_lastLapTimeInMS"
         label = "Last lap"
@@ -443,20 +452,21 @@ class RaceTools:
             key, label = "m_lapTimeInMS", "Your best valid lap"
         elif "current" in question or "what lap" in question:
             if "time" not in question and lap.get("m_currentLapNum"):
-                return f"You're on lap {lap['m_currentLapNum']}."
+                return f"You're on lap {lap.get('m_currentLapNum')}."
             key, label = "m_currentLapTimeInMS", "Current lap time"
         if milliseconds := lap.get(key):
             return f"{label}, {self._spoken_lap_time(milliseconds)}."
         return "That lap time is unavailable."
 
-    def _answer_penalties(self, question):
+    def _answer_penalties(self, question: str) -> str:
+        """Report current or recent penalties."""
         lap = self._car(2, "m_lapData")
         if "last" in question or "what was" in question:
             player = self._packet(2).get("m_playerCarIndex", 255)
             for timestamp, event in reversed(self._events):
                 if self._clock() - timestamp > self.INCIDENT_SECONDS:
                     break
-                if player != 255 and event["m_eventStringCode"] == "PENA" and event.get("vehicleIdx") == player:
+                if player != 255 and event.get("m_eventStringCode") == "PENA" and event.get("vehicleIdx") == player:
                     penalty = PENALTY_TYPE_NAMES.get(event.get("penaltyType"), "Penalty")
                     return f"{penalty}, on lap {event.get('lapNum', '?')}."
             return "No recent penalty event available."

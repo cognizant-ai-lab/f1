@@ -1,11 +1,14 @@
 """Open and run an F1 26 engineer session from its Neuro SAN registry."""
 
+import logging
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from neuro_san.client.agent_session_factory import AgentSessionFactory
 from neuro_san.client.streaming_input_processor import StreamingInputProcessor
+
+LOGGER = logging.getLogger(__name__)
 
 
 class EngineerAgent:
@@ -21,9 +24,14 @@ class EngineerAgent:
         log_dir.mkdir(parents=True, exist_ok=True)
         log_name = network_name.removesuffix("_2026")
         log = log_dir / log_name
-        if log.exists() and log.stat().st_size > 0:
-            timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-            log.rename(log.with_name(f"{log_name}_{timestamp}"))
+        try:
+            if log.stat().st_size > 0:
+                timestamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+                log.rename(log.with_name(f"{log_name}_{timestamp}"))
+        except FileNotFoundError:
+            pass  # The first session has no existing log.
+        except OSError:
+            LOGGER.warning("Could not rotate the engineer log at %s", log, exc_info=True)
 
         self.session = AgentSessionFactory().create_session(session_type="direct", agent_name=network_name)
         if session_context and (spec := self.session.agent_network.agent_spec_map.get(network_name)) is not None:

@@ -12,7 +12,7 @@ from telemetry_server.dispatch.base_agent_dispatcher import BaseAgentDispatcher
 from telemetry_server.race_tools import LIVE_LEADERBOARD_KEY
 from telemetry_server.race_tools import RACE_LOOKUP_KEY
 from telemetry_server.race_tools import RaceTools
-from telemetry_server.role_telemetry import ROLE_READERS_KEY
+from telemetry_server.role_telemetry_tool import ROLE_READERS_KEY
 
 
 class RaceEngineerDispatcher(BaseAgentDispatcher):
@@ -38,7 +38,7 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
         self.responses_log: list[dict] = []
         # Set after construction via set_specialist_dispatchers()
         self._specialist_dispatchers: dict[str, tuple[BaseAgentDispatcher, list[dict]]] = {}
-        self.race_tools = None
+        self.race_tools: RaceTools | None = None
         self.specialist_readers_fn: Callable[[], dict] | None = None
         self._speech_callback: Callable[[str], None] | None = None
         self._timed_speech_callback: Callable[[str, Callable[[], bool]], None] | None = None
@@ -47,7 +47,10 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
         self._voice_followup_turn: int | None = None
         self._voice_messages: dict[str, int] = {}
 
-    def set_speech_callback(self, speak, speak_driver_reply, speak_timed=None) -> None:
+    def set_speech_callback(
+        self, speak: Callable[[str], None] | None, speak_driver_reply: Callable[[str, int], None] | None,
+        speak_timed: Callable[[str, Callable[[], bool]], None] | None = None,
+    ) -> None:
         """Bind nonblocking audio output callbacks."""
         self._speech_callback = speak
         self._voice_reply_callback = speak_driver_reply
@@ -56,7 +59,7 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
     def announce_strategy_cue(self, text: str, still_current: Callable[[], bool]) -> None:
         """Show a strategy cue immediately and pass its time limit to the radio."""
         self.responses_log.append({
-            "text": f"To Fernando: {text}", "time": format_session_time(self._session_time_fn()),
+            "text": f"To Driver: {text}", "time": format_session_time(self._session_time_fn()),
         })
         if self._timed_speech_callback:
             self._timed_speech_callback(text, still_current)
@@ -84,15 +87,16 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
             context[ROLE_READERS_KEY] = self.specialist_readers_fn()
         loop = asyncio.get_running_loop()
 
-        if self.race_tools is not None:
-            async def read(fn, *args):
+        if (race_tools := self.race_tools) is not None:
+            # Run synchronous lookups on the telemetry loop while the agent runs in its worker thread.
+            async def read(fn: Callable[..., dict], *args: Any) -> dict:
                 return fn(*args)
 
             context[LIVE_LEADERBOARD_KEY] = lambda: asyncio.run_coroutine_threadsafe(
-                read(self.race_tools.live_leaderboard_report), loop,
+                read(race_tools.live_leaderboard_report), loop,
             )
             context[RACE_LOOKUP_KEY] = lambda topic, question: asyncio.run_coroutine_threadsafe(
-                read(self.race_tools.telemetry_report, topic, question,
+                read(race_tools.telemetry_report, topic, question,
                      RaceTools.RACE_INFO_TOPICS | RaceTools.STRATEGY_TOPICS), loop,
             )
         return context

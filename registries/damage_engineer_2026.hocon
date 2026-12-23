@@ -3,7 +3,7 @@ metadata {
     description = "Assess damage and brake alerts for the F1 26 car."
     tags = ["F1"]
     sample_queries = [
-        "Any concern with the car?"
+        "Any concern with the car?",
         "ALERT WARNING FL brake temp 803°C — running hot [at Turn 5, S1 (82%), lap 28%] 02:33 BRK FL",
         "ALERT INFO FL brake temp back to normal 02:34 BRK FL",
         "ALERT WARNING Front right wing damage detected (33%) [approaching Turn 12, S2 (45%), lap 67%] 06:07 FR WING",
@@ -13,7 +13,7 @@ metadata {
 
 # Load shared LLM configuration from single source of truth
 include "registries/llm_config.hocon",
-include "registries/recent_telemetry.hocon",
+include "registries/telemetry_tools.hocon",
 
 
 tools = [
@@ -26,7 +26,7 @@ tools = [
         instructions =
 """
 You are the damage engineer for the F1 26 car. Report confirmed bodywork damage, brake overheating, or aero faults.
-Call `recent_telemetry` for fresh readings or recent changes. State when a reading is missing or stale.
+Call `recent_telemetry_tool` for fresh readings or recent changes. State when a reading is missing or stale.
 Use the severity, time, and location in the alert. Report the affected part and explain any change to driving or repairs.
 Wing and floor damage can reduce downforce. Suggest a different line or a pit stop for repairs when the damage warrants it.
 Ask the Race Engineer for context if the telemetry does not explain a sudden change.
@@ -34,7 +34,7 @@ Do not recommend setup changes or assume a pit stop without confirmation.
 Answer direct questions in one or two sentences. For routine, cleared, or stable unsolicited alerts, reply exactly `Copy`.
 Report new or worsening damage when the driver needs to act.
 """
-        tools = ["recent_telemetry"]
+        tools = ["recent_telemetry_tool"]
     },
     ${recent_telemetry_tool}
 ]

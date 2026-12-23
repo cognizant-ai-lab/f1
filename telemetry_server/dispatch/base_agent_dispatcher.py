@@ -6,7 +6,7 @@ import asyncio
 from typing import Any
 from typing import Callable
 
-from telemetry_server.agent_telemetry import TELEMETRY_READER_KEY
+from telemetry_server.agent_telemetry_history import TELEMETRY_READER_KEY
 from telemetry_server.alerts.alert_utils import format_session_time
 from telemetry_server.alerts.alert_utils import is_copy_ack
 
@@ -89,22 +89,20 @@ class BaseAgentDispatcher:
         """Provide a role-scoped telemetry reader for one agent call."""
         agent = self.agent
         state = getattr(agent, "conversation_state", None)
-        if not isinstance(state, dict):
-            return await asyncio.to_thread(agent.process_messages, messages)
-        context = self._tool_context()
-        if not context:
-            return await asyncio.to_thread(agent.process_messages, messages)
-        state["sly_data"] = {**(state.get("sly_data") or {}), **context}
+        context = self._tool_context() if isinstance(state, dict) else {}
+        if context and isinstance(state, dict):
+            state.update(sly_data={**(state.get("sly_data") or {}), **context})
         try:
             return await asyncio.to_thread(agent.process_messages, messages)
         finally:
-            data = agent.conversation_state.get("sly_data")
-            if isinstance(data, dict):
+            updated_state = getattr(agent, "conversation_state", None)
+            data = updated_state.get("sly_data") if context and isinstance(updated_state, dict) else None
+            if context and isinstance(data, dict):
                 for key, value in context.items():
                     if data.get(key) is value:
                         data.pop(key)
-                if not data:
-                    agent.conversation_state["sly_data"] = None
+                if not data and isinstance(updated_state, dict):
+                    updated_state.update(sly_data=None)
 
     def _tool_context(self) -> dict:
         """Bind this agent's telemetry reader to the current session."""

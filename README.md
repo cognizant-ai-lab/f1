@@ -47,7 +47,10 @@ pip install -r requirements.txt
 
 ## Telemetry
 
-[EA F1 UDP specification](https://forums.ea.com/blog/f1-games-game-info-hub-en/ea-sports%E2%84%A2-f1%C2%AE25-udp-specification/12187347)
+See the EA UDP specifications for [F1 25][ea-f1-25-udp] and the [2026 Season Pack][ea-f1-26-udp].
+
+[ea-f1-25-udp]: https://forums.ea.com/blog/f1-games-game-info-hub-en/ea-sports%E2%84%A2-f1%C2%AE25-udp-specification/12187347
+[ea-f1-26-udp]: https://forums.ea.com/blog/f1-games-game-info-hub-en/ea-sports%E2%84%A2-f1%C2%AE25-2026-season-pack-udp-specification/12187347
 
 [F1 25 Telemetry Application (w/ PySide6)](https://github.com/Fredrik2002/f1-25-telemetry-application#)
 
@@ -92,13 +95,14 @@ Open [http://localhost:8081](http://localhost:8081) in a browser to see the Race
 
 ### Live telemetry
 
-In another terminal, start the telemetry WebSocket bridge (streams live F1 25 UDP data to the web app):
+In another terminal, start the telemetry WebSocket bridge to stream F1 25 or F1 26 UDP data to the web app:
 
 ```shell
 python -m telemetry_server
 ```
 
 > ⚠️ **Warning:** The F1 game must be configured to send telemetry to this server's IP address on UDP port 20777. In the game, go to **Settings → Telemetry Settings** and set the **IP Address** and **Port** to match the machine running the telemetry server.
+> The assistant detects the game's current UDP format automatically. It supports both **2025** and **2026**.
 
 ### Capturing telemetry
 
@@ -118,14 +122,16 @@ You can also download them manually from the GitHub releases page and place them
 
 ### Replaying telemetry
 
+Replace the example path with your capture file.
+
 Use `--replay` to play back a captured `.f1bin` file. The web app receives the data as if it were live:
 ```shell
-python -m telemetry_server --replay data/f1_25_capture.f1bin
+python -m telemetry_server --replay data/f1_26_capture.f1bin
 ```
 
 Add `--speed` to fast-forward the replay:
 ```shell
-python -m telemetry_server --replay data/f1_25_capture.f1bin --speed 10x
+python -m telemetry_server --replay data/f1_26_capture.f1bin --speed 10x
 ```
 
 ### Telemetry-only mode
@@ -137,7 +143,7 @@ python -m telemetry_server --no-agents
 
 It can be combined with `--replay`:
 ```shell
-python -m telemetry_server --no-agents --replay data/f1_25_capture.f1bin --speed 10x
+python -m telemetry_server --no-agents --replay data/f1_26_capture.f1bin --speed 10x
 ```
 
 ## Reinforcement Learning
@@ -145,6 +151,11 @@ python -m telemetry_server --no-agents --replay data/f1_25_capture.f1bin --speed
 [Explainable Reinforcement Learning for Formula One Race Strategy](https://arxiv.org/abs/2501.04068)
 
 ## Agent network
+
+See [Registry tools](docs/registry_tools.md) for live lookups and the optional `F1_WHEEL_BINDINGS_FILE` profile.
+The server selects the F1 25 or F1 26 network from the player's car regulations in 2026 UDP telemetry.
+The F1 26 network includes a Strategy Engineer for Straight Mode, Overtake, and lap strategy.
+The 2025 UDP format selects the F1 25 network.
 
 To test each agent independently, start Neuro SAN Studio:
 ```shell
@@ -198,7 +209,8 @@ For setup instructions, see the [Neuro SAN Studio Observability docs](https://gi
 
 ## Push-to-talk
 
-Set `OPENAI_API_KEY` in `.env` and install the Python requirements.
+Install the optional dependencies with `python -m pip install -r requirements-voice.txt`.
+Set `RACE_VOICE_ENABLED=true` and `OPENAI_API_KEY` in `.env` to enable push-to-talk.
 Hold Space to talk when you use a keyboard or game controller.
 When the server detects a wheel on Windows, hold wheel button 3 instead.
 Release the control to send your message.
@@ -208,5 +220,4 @@ The race engineer replies with an AI-generated voice.
 The server detects common wheel names.
 If it does not detect your wheel, set `RACE_WHEEL_DEVICE_ID` to its zero-based Windows joystick ID.
 If the default microphone is unavailable, set `RACE_MIC_DEVICE` to an input device index or name.
-Set `RACE_VOICE_ENABLED=false` to disable voice.
 The microphone records only while you hold push-to-talk.

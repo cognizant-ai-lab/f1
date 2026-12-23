@@ -2,8 +2,11 @@
 
 import asyncio
 from time import monotonic
+from typing import Any
+from typing import Callable
 
 from telemetry_server.dispatch.base_agent_dispatcher import BaseAgentDispatcher
+from telemetry_server.dispatch.race_engineer_dispatcher import RaceEngineerDispatcher
 from telemetry_server.race_tools import RACE_LOOKUP_KEY
 from telemetry_server.race_tools import RaceTools
 
@@ -17,7 +20,11 @@ class StrategyDispatcher(BaseAgentDispatcher):
     RADIO_LEAD_ADJUSTMENT = 1.0
     ZONE_MATCH_DISTANCE = 50.0
 
-    def __init__(self, agent, session_time_fn, race_engineer, race_tools):
+    def __init__(
+        self, agent: Any, session_time_fn: Callable[[], float], race_engineer: RaceEngineerDispatcher,
+        race_tools: RaceTools,
+    ) -> None:
+        """Bind the strategy session to the race engineer and live lookups."""
         super().__init__(agent, self.TRACK_LIMIT_DELAY, "StrategyAgent", session_time_fn)
         self._race_engineer = race_engineer
         self._race_tools = race_tools
@@ -82,10 +89,12 @@ class StrategyDispatcher(BaseAgentDispatcher):
         super().reset()
 
     def _tool_context(self) -> dict:
+        """Expose live deployment lookups to the strategy session."""
         context = super()._tool_context()
         loop = asyncio.get_running_loop()
 
-        async def read(topic, question):
+        # Run the lookup on the telemetry event loop.
+        async def read(topic: str, question: str) -> dict:
             return self._race_tools.telemetry_report(topic, question, RaceTools.STRATEGY_TOPICS)
 
         context[RACE_LOOKUP_KEY] = lambda topic, question: asyncio.run_coroutine_threadsafe(

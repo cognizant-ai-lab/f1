@@ -11,6 +11,8 @@ logger = logging.getLogger(__name__)
 class WheelControls:
     """Look up controls in a configured Markdown table."""
 
+    PTT_BUTTON = 3
+
     _BUTTON_NUMBER = re.compile(r"\bbutton\s*(?:number\s*)?#?\s*(\d+)\b")
     _ALIASES = {
         "Activate / Deactivate DRS / S Mode": ("drs", "d r s", "active aero", "s mode", "straight mode"),
@@ -33,7 +35,7 @@ class WheelControls:
         question = transcript.lower().replace("’", "'")
         words = f" {cls._words(question)} "
         if any(phrase in words for phrase in (" push to talk ", " ptt ", " talk to the engineer ")):
-            return ("When voice is enabled, hold wheel button 3 if a wheel is detected; "
+            return (f"When voice is enabled, hold wheel button {cls.PTT_BUTTON} if a wheel is detected; "
                     "otherwise hold Space. Release to send.")
         path = os.environ.get("F1_WHEEL_BINDINGS_FILE", "").strip()
         if not path:

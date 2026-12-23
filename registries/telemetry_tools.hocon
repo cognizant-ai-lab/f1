@@ -1,0 +1,75 @@
+# In-process tool shared by the simulator's alert-driven agent registries.
+recent_telemetry_tool = {
+    name = "recent_telemetry_tool"
+    class = "telemetry_server.recent_telemetry_tool.RecentTelemetryTool"
+    function {
+        description = "Read the past 10 seconds of telemetry and alerts available to your role by default. Returns timestamps, sampled values, and recent messages for your role. Request a longer window, up to 20 seconds, when the driver asks about a longer trend. Missing values mean the simulator did not provide fresh data."
+        parameters {
+            type = "object"
+            properties {
+                seconds {
+                    type = "int"
+                    description = "Optional lookback in seconds. Defaults to 10. The maximum is 20."
+                    default = 10
+                    minimum = 1
+                    maximum = 20
+                }
+            }
+            required = []
+            additionalProperties = false
+        }
+    }
+}
+
+live_leaderboard_tool = {
+    name = "live_leaderboard"
+    class = "telemetry_server.live_leaderboard_tool.LiveLeaderboardTool"
+    function {
+        description = "Read the current in-game standings and fastest reported valid lap."
+        parameters {
+            type = "object"
+            properties {
+                position { type = "int", description = "Optional position, starting at 1.", minimum = 1, maximum = 24 }
+            }
+            required = []
+        }
+    }
+}
+
+race_info_tool = {
+    name = "race_info"
+    class = "telemetry_server.race_telemetry_tool.RaceTelemetryTool"
+    function {
+        description = "Read current race information or a configured wheel binding."
+        parameters {
+            type = "object"
+            properties {
+                topic {
+                    type = "string"
+                    enum = ["nearby", "flags", "incident", "penalties", "lap", "pit_status", "wheel"]
+                }
+                question { type = "string", description = "The driver's focused question." }
+            }
+            required = ["topic", "question"]
+        }
+    }
+}
+
+deployment_info_tool = {
+    name = "deployment_info"
+    class = "telemetry_server.race_telemetry_tool.RaceTelemetryTool"
+    function {
+        description = "Read DRS, Straight Mode, Overtake, or flags. Wheel controls require a configured profile."
+        parameters {
+            type = "object"
+            properties {
+                topic {
+                    type = "string"
+                    enum = ["aero", "aero_control", "aero_change", "overtake", "overtake_control", "flags"]
+                }
+                question { type = "string", description = "The driver's focused question." }
+            }
+            required = ["topic", "question"]
+        }
+    }
+}

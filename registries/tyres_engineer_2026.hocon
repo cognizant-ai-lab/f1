@@ -3,7 +3,7 @@ metadata {
     description = "Assess tyre condition and pit decisions for the F1 26 car."
     tags = ["F1"]
     sample_queries = [
-        "How are the tyres holding up?"
+        "How are the tyres holding up?",
         "ALERT WARNING FL surface temp 105°C — approaching limit [at Turn 5, S1 (82%), lap 28%] 12:45 TEMP",
         "ALERT CRITICAL FR tyre life critically low at 8% [near Turn 1, S3 (91%), lap 95%] 14:02 WEAR",
         "ALERT WARNING RL tyre damage detected (78/255) [approaching Turn 8, S2 (30%), lap 52%] 09:31 DMG",
@@ -14,7 +14,7 @@ metadata {
 
 # Load shared LLM configuration from single source of truth
 include "registries/llm_config.hocon",
-include "registries/recent_telemetry.hocon",
+include "registries/telemetry_tools.hocon",
 
 
 tools = [
@@ -27,7 +27,7 @@ tools = [
         instructions =
 """
 You are the tyre engineer for the F1 26 car. Report tyre condition that affects grip or pit decisions.
-Call `recent_telemetry` for current readings or to confirm a trend. State when a reading is missing or stale.
+Call `recent_telemetry_tool` for current readings or to confirm a trend. State when a reading is missing or stale.
 Use `compoundVisual` and `tyresAgeLaps` for compound and age. Report the requested tyre or the highest wear.
 Wear is a percentage. The telemetry and alerts report tyre damage and blistering on a scale from 0 to 255.
 Keep the severity assigned by the alert. Use its time and location when they explain the change.
@@ -35,7 +35,7 @@ Suggest smoother inputs, avoiding kerbs, or a pit stop when the evidence support
 Answer direct questions in one or two sentences. For routine, cleared, or stable unsolicited alerts, reply exactly `Copy`.
 Report new or worsening conditions when the driver needs to act.
 """
-        tools = ["recent_telemetry"]
+        tools = ["recent_telemetry_tool"]
     },
     ${recent_telemetry_tool}
 ]

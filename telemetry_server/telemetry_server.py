@@ -1,10 +1,10 @@
-"""WebSocket bridge that streams live F1 25 telemetry from UDP to the
+"""WebSocket bridge that streams live F1 25 and 2026 Season Pack telemetry from UDP to the
 race_engineer_hub web app.
 
 Usage:
     python -m telemetry_server
 
-Listens on UDP 20777 for F1 25 telemetry packets (decoded via
+Listens on UDP 20777 for F1 25 and 2026 Season Pack packets (decoded via
 ``common.f1_decoder.PacketDecoder``) and exposes a WebSocket server on
 port 8765.  The web app connects to ws://localhost:8765 and receives
 JSON frames with the latest telemetry state.
@@ -14,11 +14,14 @@ import argparse
 import asyncio
 import logging
 import os
+from typing import TYPE_CHECKING
 
+from common.f1_structs.f1_constants import MAX_CARS_2025
+from common.f1_structs.f1_constants import MAX_CARS_BY_FORMAT
 from dotenv import load_dotenv
 
 from telemetry_server.agent_season_selector import AgentSeasonSelector
-from telemetry_server.agent_telemetry import AgentTelemetryHistory
+from telemetry_server.agent_telemetry_history import AgentTelemetryHistory
 from telemetry_server.alerts.aero_alert_processor import AeroAlertProcessor
 from telemetry_server.alerts.pit_alert_processor import PitAlertProcessor
 from telemetry_server.alerts.pu_alert_processor import PuAlertProcessor
@@ -31,11 +34,13 @@ from telemetry_server.server.websocket_server import WebSocketServer
 from telemetry_server.telemetry_state_adapter import TelemetryStateAdapter
 from telemetry_server.timing_processor import TimingProcessor
 from telemetry_server.track_location_provider import TrackLocationProvider
-from telemetry_server.voice_io import VoiceIO
+
+if TYPE_CHECKING:
+    from telemetry_server.voice_io import VoiceIO
 
 WS_HOST = "0.0.0.0"
 WS_PORT = 8765
-logger = logging.getLogger(__name__)
+LOGGER = logging.getLogger(__name__)
 
 
 class TelemetryServer:
@@ -52,6 +57,7 @@ class TelemetryServer:
         self.adapter: TelemetryStateAdapter = self._create_adapter(self.state)
         self.session_time: float = 0.0
         self.voice_io: VoiceIO | None = None
+        self._voice_message = "Voice disabled"
 
         # Timing processor
         self.timing_processor = TimingProcessor()
@@ -97,7 +103,9 @@ class TelemetryServer:
             state_fn=lambda: self.state,
             session_histories_fn=lambda: self.session_histories,
             telemetry_history=self.agent_telemetry,
-            voice_status_fn=lambda: self.voice_io.status() if self.voice_io else {"available": False},
+            voice_status_fn=lambda: self.voice_io.status() if self.voice_io else {
+                "available": False, "message": self._voice_message,
+            },
         )
 
         # WebSocket server
@@ -129,7 +137,8 @@ class TelemetryServer:
         self.state[packet_id] = decoded
         if packet_id == 11:
             car_idx = decoded.get("m_carIdx", -1)
-            if 0 <= car_idx < 22:
+            max_cars = MAX_CARS_BY_FORMAT.get(decoded.get("m_packetFormat", 2025), MAX_CARS_2025)
+            if 0 <= car_idx < max_cars:
                 self.session_histories[car_idx] = decoded
 
     def observe_packet(self, packet_id: int, decoded: dict) -> bool:
@@ -153,7 +162,7 @@ class TelemetryServer:
             self._agent_identity = identity
             self._active_agent_season = None
             if season is None:
-                logger.info("Waiting for the player's car regulations before starting agents")
+                LOGGER.info("Waiting for the player's car regulations before starting agents")
         if season is None:
             if self._active_agent_season is not None:
                 self.dispatch_manager.suspend_agents()
@@ -170,7 +179,7 @@ class TelemetryServer:
             context = self.adapter.get_session_context() if session_identity == identity else ""
             await asyncio.to_thread(self.dispatch_manager.reinit_agents, context)
             self._active_agent_season = season
-            logger.info("Selected the F1 %s agent network", season)
+            LOGGER.info("Selected the F1 %s agent network", season)
 
     @staticmethod
     def _create_adapter(state: dict[int, dict]) -> TelemetryStateAdapter:
@@ -190,9 +199,15 @@ class TelemetryServer:
         else:
             print("Agents disabled — running in telemetry-only mode")
 
-        if self.agents_enabled and os.getenv("RACE_VOICE_ENABLED", "true").lower() not in ("0", "false", "off"):
-            self.voice_io = VoiceIO(self.dispatch_manager.race_engineer, asyncio.get_running_loop())
-            self.voice_io.start()
+        if self.agents_enabled and os.getenv("RACE_VOICE_ENABLED", "").strip().lower() in ("1", "true", "on"):
+            try:
+                from telemetry_server.voice_io import VoiceIO
+            except ImportError:
+                self._voice_message = "Install the voice requirements"
+                LOGGER.warning("Voice unavailable. Install requirements-voice.txt.", exc_info=True)
+            else:
+                self.voice_io = VoiceIO(self.dispatch_manager.race_engineer, asyncio.get_running_loop())
+                self.voice_io.start()
         try:
             print(f"Starting WebSocket server on ws://{WS_HOST}:{WS_PORT}")
             async with self.websocket_server.serve():
@@ -216,7 +231,7 @@ async def main() -> None:
     """Parse CLI arguments and start the telemetry server."""
     load_dotenv()
 
-    parser = argparse.ArgumentParser(description="F1 25 telemetry WebSocket bridge")
+    parser = argparse.ArgumentParser(description="F1 telemetry WebSocket bridge")
     parser.add_argument(
         "--capture",
         action="store_true",
@@ -251,6 +266,7 @@ async def main() -> None:
     if args.speed != "1x" and not args.replay:
         parser.error("--speed can only be used with --replay")
 
+    logging.basicConfig(level=logging.INFO)
     server = TelemetryServer()
     await server.run(args)
 

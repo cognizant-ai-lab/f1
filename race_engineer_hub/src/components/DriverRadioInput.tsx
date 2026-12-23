@@ -18,7 +18,7 @@ function formatSessionTime(seconds: number): string {
 export function DriverRadioInput({ onSend, onSessionReset }: DriverRadioInputProps) {
   const [message, setMessage] = useState("");
   const [voice, setVoice] = useState<{
-    available: boolean; input?: string; recording?: boolean; message?: string;
+    available: boolean; input?: string; recording?: boolean; message?: string; wheelButton?: number;
   }>({ available: false });
   const inputRef = useRef<HTMLInputElement | null>(null);
   const prevSessionTime = useRef<number>(0);
@@ -46,6 +46,7 @@ export function DriverRadioInput({ onSend, onSessionReset }: DriverRadioInputPro
           if (msg.voice) {
             setVoice((previous) => previous.available === msg.voice.available && previous.input === msg.voice.input
               && previous.recording === msg.voice.recording && previous.message === msg.voice.message
+              && previous.wheelButton === msg.voice.wheelButton
               ? previous : msg.voice);
           }
           const st = msg.sessionTime ?? 0;
@@ -111,7 +112,7 @@ export function DriverRadioInput({ onSend, onSessionReset }: DriverRadioInputPro
         </h2>
         <span className="ml-auto text-[10px] text-muted-foreground" aria-live="polite">
           {voice.available
-            ? voice.recording ? "Listening…" : voice.input === "wheel" ? "Hold wheel button 3" : "Hold Space"
+            ? voice.recording ? "Listening…" : voice.input === "wheel" ? `Hold wheel button ${voice.wheelButton}` : "Hold Space"
             : voice.message || "Voice unavailable"}
         </span>
       </div>

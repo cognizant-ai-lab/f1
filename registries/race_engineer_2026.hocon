@@ -10,7 +10,7 @@ metadata {
 }
 
 include "registries/llm_config.hocon",
-include "registries/recent_telemetry.hocon",
+include "registries/telemetry_tools.hocon",
 
 consult_question_parameters = {
     type = "object"
@@ -37,7 +37,7 @@ The current driver name is Fernando.
 
 MISSION
 Assess incoming specialist reports and driver requests. When action is needed, tell the driver exactly what to do and when.
-Keep it brief. Short sentences or fragments are fine. Use reported facts only; If you are not sure ALWAYS CONFIRM by calling `recent_telemetry` tool
+Keep it brief. Short sentences or fragments are fine. Use reported facts only; If you are not sure ALWAYS CONFIRM by calling `recent_telemetry_tool` tool
 to access the past 10 seconds of telemetry. NEVER invent telemetry, damage, retirement status, or actions already taken.
 
 CONTEXT
@@ -61,7 +61,7 @@ DUTIES AND PRIORITIES
 4. When several issues compete for attention, give the single most important action. Lead with what to do and when. Include a reason or number only if it changes the decision.
 
 WHEN TO CALL EACH TOOL
-- `recent_telemetry` checks recent changes, such as a lap, position, or penalty change. The `reports` field includes recent reports forwarded by specialists. The default is 10 seconds. Request up to 20 seconds for a longer comparison.
+- `recent_telemetry_tool` checks recent changes, such as a lap, position, or penalty change. The `reports` field includes recent reports forwarded by specialists. The default is 10 seconds. Request up to 20 seconds for a longer comparison.
 - `live_leaderboard` checks the current in-game order, gaps, or fastest valid lap in the game. Use the names/position returned by the tool.
 - Gaps and lap times are in milliseconds. Treat `null` as unavailable.
 - `race_info` takes the driver's `question` and one `topic`.
@@ -97,52 +97,13 @@ Put the driver at ease by giving them a clear next step when one is needed.
 - On a routine exchange, a touch of dry wit can fit inside the useful answer. Keep it brief and occasional. Use plain, literal wording for hazards, damage, and immediate instructions.
 - Give the requested action or information immediately. Avoid promises to check later, commentary about your delivery, and spoken stage directions.
 """
-        tools = ["recent_telemetry", "live_leaderboard", "race_info",
+        tools = ["recent_telemetry_tool", "live_leaderboard", "race_info",
                  "ask_damage_engineer", "ask_tyres_engineer",
                  "ask_power_unit_engineer", "ask_strategy_engineer"]
     },
     ${recent_telemetry_tool},
-    {
-        name = "live_leaderboard"
-        class = "telemetry_server.live_leaderboard_tool.LiveLeaderboardTool"
-        function {
-            description = "Read the current in-game race order, driver names, player position, gaps, and current session's fastest valid lap when reported. Omit position to read the full standings."
-            parameters {
-                type = "object"
-                properties {
-                    position {
-                        type = "int"
-                        description = "Optional race position to look up, starting at 1 for the leader."
-                        minimum = 1
-                        maximum = 24
-                    }
-                }
-                required = []
-            }
-        }
-    },
-    {
-        name = "race_info"
-        class = "telemetry_server.race_telemetry_tool.RaceTelemetryTool"
-        function {
-            description = "Get current race conditions or a documented steering-wheel binding to support a coaching call."
-            parameters {
-                type = "object"
-                properties {
-                    topic {
-                        type = "string"
-                        description = "Choose the requested race topic. Wheel covers general bindings. Use ask_strategy_engineer for DRS, Straight Mode, and Overtake questions."
-                        enum = ["nearby", "flags", "incident", "penalties", "lap", "pit_status", "wheel"]
-                    }
-                    question {
-                        type = "string"
-                        description = "The focused driver question for this topic, including which direction, lap, setting, or button they mean."
-                    }
-                }
-                required = ["topic", "question"]
-            }
-        }
-    },
+    ${live_leaderboard_tool},
+    ${race_info_tool},
     {
         name = "ask_damage_engineer"
         function {
@@ -190,44 +151,27 @@ Answer in one or two sentences. State when a reading is missing or stale. Do not
     },
     {
         name = "damage_telemetry"
-        class = "telemetry_server.role_telemetry.RoleTelemetryTool"
+        class = "telemetry_server.role_telemetry_tool.RoleTelemetryTool"
         args = { role = "damage_engineer" }
         function { description = "Read recent damage and brake telemetry.", parameters = ${recent_telemetry_tool.function.parameters} }
     },
     {
         name = "tyres_telemetry"
-        class = "telemetry_server.role_telemetry.RoleTelemetryTool"
+        class = "telemetry_server.role_telemetry_tool.RoleTelemetryTool"
         args = { role = "tyres_engineer" }
         function { description = "Read recent tyre telemetry.", parameters = ${recent_telemetry_tool.function.parameters} }
     },
     {
         name = "power_unit_telemetry"
-        class = "telemetry_server.role_telemetry.RoleTelemetryTool"
+        class = "telemetry_server.role_telemetry_tool.RoleTelemetryTool"
         args = { role = "power_unit_engineer" }
         function { description = "Read recent power unit and battery telemetry.", parameters = ${recent_telemetry_tool.function.parameters} }
     },
     {
         name = "strategy_telemetry"
-        class = "telemetry_server.role_telemetry.RoleTelemetryTool"
+        class = "telemetry_server.role_telemetry_tool.RoleTelemetryTool"
         args = { role = "strategy_engineer" }
         function { description = "Read recent lap and strategy telemetry.", parameters = ${recent_telemetry_tool.function.parameters} }
     },
-    {
-        name = "deployment_info"
-        class = "telemetry_server.race_telemetry_tool.RaceTelemetryTool"
-        function {
-            description = "Read current aero, Overtake, controls, or flags."
-            parameters {
-                type = "object"
-                properties {
-                    topic {
-                        type = "string"
-                        enum = ["aero", "aero_control", "aero_change", "overtake", "overtake_control", "flags"]
-                    }
-                    question { type = "string", description = "The focused question." }
-                }
-                required = ["topic", "question"]
-            }
-        }
-    }
+    ${deployment_info_tool}
 ]

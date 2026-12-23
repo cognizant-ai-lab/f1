@@ -12,6 +12,8 @@ from contextlib import ExitStack
 from typing import Any
 from typing import Callable
 
+from websockets.exceptions import WebSocketException
+
 from telemetry_server.duplex_turn import INPUT_RATE
 from telemetry_server.duplex_turn import MAX_RECORDING_SECONDS
 from telemetry_server.duplex_turn import SAMPLE_RATE as LIVE_OUTPUT_RATE
@@ -19,12 +21,13 @@ from telemetry_server.duplex_turn import DuplexTurn
 from telemetry_server.joystick_capabilities import JoystickCapabilities
 from telemetry_server.microphone_settings import MicrophoneSettings
 from telemetry_server.pcm_resampler import PcmResampler
+from telemetry_server.wheel_controls import WheelControls
 
 LOGGER = logging.getLogger(__name__)
 
 RADIO_DELIVERY = (
     "Deliver every message as an urgent race radio call. Start immediately and speak rapidly "
-    "with a strained, urgent tone and short pauses. Sound like an experienced engineer under pressure. "
+    "with a strained, urgent tone and short pauses. Sound like an F1 race engineer under pressure. "
     "Keep your voice steady and supportive. Hit the first action or key fact sharply. "
     "Give any dry line in the supplied text a light, understated delivery. "
     "Keep names, numbers, locations, and left or right unmistakable."
@@ -37,7 +40,7 @@ class VoiceIO:
     SAMPLE_RATE = INPUT_RATE
     OUTPUT_RATE = LIVE_OUTPUT_RATE
     LIVE_MODEL = "gpt-live-1.1"
-    WHEEL_PTT_BUTTON = 3
+    WHEEL_PTT_BUTTON = WheelControls.PTT_BUTTON
 
     def __init__(self, race_engineer: Any, loop: asyncio.AbstractEventLoop) -> None:
         """Set up voice state and worker controls."""
@@ -46,6 +49,7 @@ class VoiceIO:
         self._api_key: str | None = None
         self._voice = "marin"
         self._sd: Any = None
+        self._audio_error: type[Exception] = OSError
         self._keyboard: Any = None
         self._stream: Any = None
         self._mic_device: Any = None
@@ -86,10 +90,11 @@ class VoiceIO:
             import sounddevice
         except ImportError as exc:
             self._status_message = "Install the voice requirements"
-            LOGGER.warning("Disabled: missing voice dependency (%s). Install requirements.txt.", exc)
+            LOGGER.warning("Voice dependency unavailable (%s). Install requirements-voice.txt.", exc)
             return False
         self._keyboard = keyboard
         self._sd = sounddevice
+        self._audio_error = getattr(sounddevice, "PortAudioError", OSError)
 
         try:
             self._mic_device, self._mic_rate, self._mic_channels = MicrophoneSettings.select(sounddevice)
@@ -154,6 +159,7 @@ class VoiceIO:
         return {"available": self._available and not self._microphone_failed
                 and (self._space_hook is not None or self._wheel_detected.is_set()),
                 "input": "wheel" if self._wheel_detected.is_set() else "keyboard",
+                "wheelButton": self.WHEEL_PTT_BUTTON,
                 "recording": self._recording, "message": self._status_message}
 
     def set_keyboard_blocked(self, blocked: bool) -> None:
@@ -271,7 +277,7 @@ class VoiceIO:
             threading.Thread(target=self._run_duplex, args=(duplex, turn, epoch),
                              name="race-duplex", daemon=True).start()
             LOGGER.info("Recording...")
-        except Exception as exc:
+        except (self._audio_error, OSError, RuntimeError, ValueError):
             self._microphone_failed = True
             self._status_message = "Microphone unavailable"
             duplex.cancel()
@@ -287,7 +293,7 @@ class VoiceIO:
                 self._recording = False
                 self._ptt_source = None
             self._loop.call_soon_threadsafe(self._finish_driver_turn, turn, "")
-            LOGGER.warning("Microphone capture failed: %s", exc)
+            LOGGER.exception("Microphone capture failed")
 
     def _begin_driver_turn(self, turn: int) -> None:
         """Pause the engineer's commentary on its event loop."""
@@ -349,6 +355,11 @@ class VoiceIO:
 
     def _run_duplex(self, duplex: DuplexTurn, turn: int, epoch: int) -> None:
         """Run the Live network session and native playback off the simulator loop."""
+        api_key = self._api_key
+        if api_key is None:
+            return
+
+        # These callbacks bind the transcript, playback, and fallback to this driver turn.
         def deliver(transcript: str) -> None:
             if turn == self._driver_turn:
                 self._loop.call_soon_threadsafe(self._finish_driver_turn, turn, transcript)
@@ -367,7 +378,7 @@ class VoiceIO:
                 self.speak_directive(text)
 
         try:
-            duplex.run(self._api_key, self.LIVE_MODEL, self._voice, deliver, playback,
+            duplex.run(api_key, self.LIVE_MODEL, self._voice, deliver, playback,
                        on_unavailable, delivery=RADIO_DELIVERY)
         finally:
             with self._speech_state_lock:
@@ -414,6 +425,7 @@ class VoiceIO:
 
     def _synthesize_and_play(self, text: str, epoch: int, is_valid: Callable[[], bool] | None = None) -> None:
         """Generate and play speech for the current radio request."""
+        # Recheck the radio turn before taking the speaker lock.
         def still_current() -> bool:
             return epoch == self._speech_epoch and (is_valid is None or is_valid())
 
@@ -428,8 +440,9 @@ class VoiceIO:
                     self._api_key, self.LIVE_MODEL, self._voice, text, playback,
                     delivery=RADIO_DELIVERY, still_current=still_current,
                 )
-        except Exception as exc:
-            LOGGER.warning("GPT-Live radio output failed: %s", exc)
+        except (self._audio_error, WebSocketException, OSError, RuntimeError, ValueError):
+            LOGGER.exception("GPT-Live radio output failed")
+
     def _stream_pcm(self, epoch: int, render, is_valid: Callable[[], bool] | None = None) -> None:
         """Open a native output stream only when the current reply produces PCM."""
         pending: queue.SimpleQueue[bytes | None] = queue.SimpleQueue()
@@ -439,6 +452,7 @@ class VoiceIO:
         chunk = b""
         position = 0
 
+        # PortAudio pulls short blocks from the same queue that the renderer fills.
         def fill_output(outdata: Any, _frames: int, _time: Any, _status: Any) -> None:
             nonlocal chunk, position
             outdata[:] = silence
@@ -462,6 +476,7 @@ class VoiceIO:
         with ExitStack() as playback:
             stream = None
 
+            # Open the output stream only when the first audio arrives.
             def enqueue(chunk_bytes: bytes) -> None:
                 nonlocal stream
                 if epoch != self._speech_epoch or (is_valid is not None and not is_valid()):

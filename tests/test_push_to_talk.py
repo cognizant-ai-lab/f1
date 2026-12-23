@@ -5,34 +5,49 @@ import base64
 import ctypes
 import json
 import sys
+from importlib import import_module
+from pathlib import Path
 from queue import Empty
 from queue import Queue
+from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
+from unittest import TestCase
 from unittest.mock import Mock
 from unittest.mock import patch
 
-import numpy as np
+import pytest
 
 from telemetry_server.dispatch.race_engineer_dispatcher import RaceEngineerDispatcher
 from telemetry_server.joystick_capabilities import JoystickCapabilities
 from telemetry_server.microphone_settings import MicrophoneSettings
-from telemetry_server.pcm_resampler import PcmResampler
 from telemetry_server.server.websocket_server import WebSocketServer
-from telemetry_server.voice_io import VoiceIO
 from telemetry_server.wheel_controls import WheelControls
 
+np = pytest.importorskip("numpy")
+PcmResampler = import_module("telemetry_server.pcm_resampler").PcmResampler
+VoiceIO = import_module("telemetry_server.voice_io").VoiceIO
 
-class TestPushToTalk:
+
+class TestPushToTalk(TestCase):
     """Check input selection and the driver radio turn."""
 
-    def test_wheel_tool_reports_the_active_voice_controls(self, monkeypatch, tmp_path):
+    def setUp(self):
+        """Create isolated settings and scratch files for each test."""
+        self.monkeypatch = pytest.MonkeyPatch()
+        self.addCleanup(self.monkeypatch.undo)
+        self.tmp_path = Path(self.enterContext(TemporaryDirectory()))
+
+    def test_wheel_tool_reports_the_active_voice_controls(self):
+        monkeypatch = self.monkeypatch
+        tmp_path = self.tmp_path
         profile = tmp_path / "wheel.md"
         profile.write_text("| 7 | left | Push to Talk |\n", encoding="utf-8")
         monkeypatch.setenv("F1_WHEEL_BINDINGS_FILE", str(profile))
-        assert WheelControls.answer("How do I push-to-talk?") == (
-            "When voice is enabled, hold wheel button 3 if a wheel is detected; "
-            "otherwise hold Space. Release to send."
+        self.assertEqual(
+            WheelControls.answer("How do I push-to-talk?"),
+            f"When voice is enabled, hold wheel button {WheelControls.PTT_BUTTON} if a wheel is detected; "
+            "otherwise hold Space. Release to send.",
         )
 
     def test_timed_cue_drops_if_it_expires_while_waiting_for_radio(self):
@@ -50,7 +65,8 @@ class TestPushToTalk:
         finally:
             loop.close()
 
-    def test_start_registers_space_without_opening_a_microphone_or_session(self, monkeypatch):
+    def test_start_registers_space_without_opening_a_microphone_or_session(self):
+        monkeypatch = self.monkeypatch
         monkeypatch.setenv("OPENAI_API_KEY", "test-key")
         keyboard = Mock()
         keyboard.hook_key.return_value = "space-hook"
@@ -58,12 +74,13 @@ class TestPushToTalk:
         loop = asyncio.new_event_loop()
         try:
             voice = VoiceIO(Mock(), loop)
-            with patch.dict(sys.modules, {"keyboard": keyboard, "sounddevice": sounddevice}), patch(
-                "telemetry_server.voice_io.MicrophoneSettings.select", return_value=(0, 16000, 1)
-            ), patch("telemetry_server.voice_io.threading.Thread"), patch(
-                "telemetry_server.voice_io.DuplexTurn"
-            ) as turn:
-                assert voice.start()
+            with (
+                patch.dict(sys.modules, {"keyboard": keyboard, "sounddevice": sounddevice}),
+                patch("telemetry_server.voice_io.MicrophoneSettings.select", return_value=(0, 16000, 1)),
+                patch("telemetry_server.voice_io.threading.Thread"),
+                patch("telemetry_server.voice_io.DuplexTurn") as turn,
+            ):
+                self.assertTrue(voice.start())
                 keyboard.hook_key.assert_called_once_with("space", voice._on_space, suppress=False)
                 sounddevice.RawInputStream.assert_not_called()
                 turn.assert_not_called()
@@ -94,7 +111,8 @@ class TestPushToTalk:
         finally:
             loop.close()
 
-    def test_microphone_format_falls_back_to_supported_stereo(self, monkeypatch):
+    def test_microphone_format_falls_back_to_supported_stereo(self):
+        monkeypatch = self.monkeypatch
         monkeypatch.delenv("RACE_MIC_DEVICE", raising=False)
 
         class FakeAudio:
@@ -104,15 +122,17 @@ class TestPushToTalk:
             PortAudioError = ValueError
 
             def query_devices(self, device=None, kind=None):
-                devices = [{"name": "Speakers", "max_input_channels": 0},
-                           {"name": "Microphone", "max_input_channels": 2, "default_samplerate": 44100}]
+                devices = [
+                    {"name": "Speakers", "max_input_channels": 0},
+                    {"name": "Microphone", "max_input_channels": 2, "default_samplerate": 44100},
+                ]
                 return devices if device is None else devices[device]
 
             def check_input_settings(self, *, device, channels, samplerate, dtype):
                 if (device, channels, samplerate) != (1, 2, 44100):
                     raise ValueError("Unsupported format")
 
-        assert MicrophoneSettings.select(FakeAudio()) == (1, 44100, 2)
+        self.assertEqual(MicrophoneSettings.select(FakeAudio()), (1, 44100, 2))
 
     def test_resampler_downmixes_continuous_stereo_chunks(self):
         frames = np.tile(np.array([1000, 3000], dtype="<i2"), 441)
@@ -120,8 +140,8 @@ class TestPushToTalk:
         first = resampler.convert(frames[:202].tobytes())
         second = resampler.convert(frames[202:].tobytes())
         result = np.frombuffer(first + second, dtype="<i2")
-        assert len(result) == 160
-        assert np.all(result == 2000)
+        self.assertEqual(len(result), 160)
+        self.assertTrue(np.all(result == 2000))
 
     def test_short_hold_does_not_submit_audio(self):
         async def drive():
@@ -132,8 +152,9 @@ class TestPushToTalk:
             turn = Mock()
             turn.cancelled.is_set.return_value = False
             turn.owns_radio = False
-            with patch("telemetry_server.voice_io.DuplexTurn", return_value=turn), patch(
-                "telemetry_server.voice_io.threading.Thread"
+            with (
+                patch("telemetry_server.voice_io.DuplexTurn", return_value=turn),
+                patch("telemetry_server.voice_io.threading.Thread"),
             ):
                 voice._on_ptt_down(None, source="keyboard")
                 voice._capture_audio(b"\x01\x00" * 100, 100, None, None)
@@ -144,7 +165,8 @@ class TestPushToTalk:
 
         asyncio.run(drive())
 
-    def test_only_wheel_button_three_starts_recording(self, monkeypatch):
+    def test_only_wheel_button_three_starts_recording(self):
+        monkeypatch = self.monkeypatch
         monkeypatch.delenv("RACE_WHEEL_DEVICE_ID", raising=False)
         loop = asyncio.new_event_loop()
         try:
@@ -179,15 +201,16 @@ class TestPushToTalk:
             monkeypatch.setattr(ctypes, "windll", SimpleNamespace(winmm=FakeJoystick()), raising=False)
             voice._poll_wheel_button()
             voice._on_ptt_down.assert_called_once_with(None, source="wheel")
-            assert any(call.kwargs.get("source") == "wheel" for call in voice._on_ptt_up.call_args_list)
-            assert not voice._is_wheel("Xbox Controller")
-            assert voice._is_wheel("Logitech G29 Driving Force")
-            assert voice._is_wheel("Thrustmaster T300RS")
-            assert not voice._is_wheel("Thrustmaster Gamepad")
+            self.assertTrue(any((call.kwargs.get("source") == "wheel" for call in voice._on_ptt_up.call_args_list)))
+            self.assertFalse(voice._is_wheel("Xbox Controller"))
+            self.assertTrue(voice._is_wheel("Logitech G29 Driving Force"))
+            self.assertTrue(voice._is_wheel("Thrustmaster T300RS"))
+            self.assertFalse(voice._is_wheel("Thrustmaster Gamepad"))
         finally:
             loop.close()
 
-    def test_wheel_disconnect_cancels_a_held_turn(self, monkeypatch):
+    def test_wheel_disconnect_cancels_a_held_turn(self):
+        monkeypatch = self.monkeypatch
         monkeypatch.setenv("RACE_WHEEL_DEVICE_ID", "0")
         loop = asyncio.new_event_loop()
         try:
@@ -215,7 +238,7 @@ class TestPushToTalk:
             voice._poll_wheel_button()
             voice._on_ptt_down.assert_called_once_with(None, source="wheel")
             voice._on_ptt_up.assert_any_call(None, source="wheel", submit=False)
-            assert not voice._wheel_detected.is_set()
+            self.assertFalse(voice._wheel_detected.is_set())
         finally:
             loop.close()
 
@@ -237,11 +260,18 @@ class TestPushToTalk:
                     pcm = base64.b64decode(message.get("audio"))
                     if any(pcm) and not self.transcribed:
                         self.transcribed = True
-                        self.events.put({"type": "session.input_transcript.delta", "start_ms": 0,
-                                         "end_ms": 200, "delta": "Who is behind?"})
+                        self.events.put(
+                            {
+                                "type": "session.input_transcript.delta",
+                                "start_ms": 0,
+                                "end_ms": 200,
+                                "delta": "Who is behind?",
+                            }
+                        )
                 elif message.get("type") == "session.commentary.append":
-                    self.events.put({"type": "session.output_audio.delta",
-                                     "delta": base64.b64encode(b"\x00\x02" * 240).decode()})
+                    self.events.put(
+                        {"type": "session.output_audio.delta", "delta": base64.b64encode(b"\x00\x02" * 240).decode()}
+                    )
 
             def recv(self, timeout):
                 try:
@@ -251,9 +281,10 @@ class TestPushToTalk:
 
         async def drive():
             received = []
-            agent = SimpleNamespace(conversation_state=None, process_messages=lambda messages: (
-                received.extend(messages) or "To Fernando: Norris is behind."
-            ))
+            agent = SimpleNamespace(
+                conversation_state=None,
+                process_messages=lambda messages: received.extend(messages) or "To Fernando: Norris is behind.",
+            )
             engineer = RaceEngineerDispatcher(agent, lambda: 20)
             engineer.batch_delay = 0.01
             voice = VoiceIO(engineer, asyncio.get_running_loop())
@@ -280,17 +311,17 @@ class TestPushToTalk:
             voice._on_ptt_down(None, source="keyboard")
             voice._on_ptt_down(None, source="keyboard")
             try:
-                assert voice._sd.RawInputStream.call_count == 1
+                self.assertEqual(voice._sd.RawInputStream.call_count, 1)
                 voice._capture_audio(b"\x02\x01" * 6400, 6400, None, None)
                 await asyncio.sleep(0.05)
                 voice._on_ptt_up(None, source="keyboard")
                 async with asyncio.timeout(6):
                     while not played:
                         await asyncio.sleep(0.01)
-                assert played == [b"\x00\x02"]
-                assert received == ["From Fernando: Who is behind?"]
-                assert engineer.alerts_log[-1].get("source") == "voice"
-                assert engineer.responses_log[-1].get("text") == "To Fernando: Norris is behind."
+                self.assertEqual(played, [b"\x00\x02"])
+                self.assertEqual(received, ["From Fernando: Who is behind?"])
+                self.assertEqual(engineer.alerts_log[-1].get("source"), "voice")
+                self.assertEqual(engineer.responses_log[-1].get("text"), "To Fernando: Norris is behind.")
             finally:
                 voice.stop()
 
@@ -299,7 +330,7 @@ class TestPushToTalk:
             connect.return_value.__enter__.return_value = socket
             asyncio.run(drive())
         spoken = [item.get("content") for item in socket.messages if item.get("type") == "session.commentary.append"]
-        assert spoken == ["Norris is behind."]
+        self.assertEqual(spoken, ["Norris is behind."])
 
     def test_new_turn_does_not_speak_an_older_reply(self):
         entered, release = Event(), Event()
@@ -307,18 +338,19 @@ class TestPushToTalk:
         def process(messages):
             if "old" in messages[0]:
                 entered.set()
-                assert release.wait(5)
+                self.assertTrue(release.wait(5))
                 return "To Fernando: Old answer."
             return "To Fernando: New answer."
 
         async def drive():
-            engineer = RaceEngineerDispatcher(SimpleNamespace(conversation_state=None, process_messages=process),
-                                             lambda: 0)
+            engineer = RaceEngineerDispatcher(
+                SimpleNamespace(conversation_state=None, process_messages=process), lambda: 0
+            )
             speak, reply = Mock(), Mock()
             engineer.set_speech_callback(speak, reply)
             engineer.begin_driver_turn(1)
             engineer.finish_driver_turn(1, "old")
-            assert await asyncio.to_thread(entered.wait, 5)
+            self.assertTrue(await asyncio.to_thread(entered.wait, 5))
             engineer.begin_driver_turn(2)
             engineer.finish_driver_turn(2, "new")
             release.set()
@@ -345,7 +377,8 @@ class TestPushToTalk:
             def __aiter__(self):
                 async def messages():
                     yield json.dumps({"radioTyping": True})
+
                 return messages()
 
         asyncio.run(server.handler(Client()))
-        assert [call.args[0] for call in voice.set_keyboard_blocked.call_args_list] == [True, False]
+        self.assertEqual([call.args[0] for call in voice.set_keyboard_blocked.call_args_list], [True, False])

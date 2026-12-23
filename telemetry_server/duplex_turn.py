@@ -9,8 +9,14 @@ from queue import SimpleQueue
 from threading import Event
 from threading import Lock
 from time import monotonic
+from typing import Any
+from typing import Callable
+from typing import Iterator
 from uuid import uuid4
 
+import numpy as np
+from websockets.exceptions import WebSocketException
+from websockets.sync.client import ClientConnection
 from websockets.sync.client import connect
 
 LOGGER = logging.getLogger(__name__)
@@ -24,6 +30,9 @@ SILENCE = bytes(CHUNK_BYTES)
 MAX_RECORDING_SECONDS = 15
 MAX_AUDIO_DELTA = 64_000
 
+RenderAudio = Callable[[Callable[[bytes], None]], int]
+PlayAudio = Callable[[RenderAudio], None]
+
 
 class DuplexTurn:
     """Carry one wheel turn from microphone to transcript to correlated radio."""
@@ -33,32 +42,33 @@ class DuplexTurn:
         """Allow longer messages time to finish while bounding a stalled stream."""
         return min(60.0, max(20.0, 8.0 + 0.5 * len(text.split())))
 
-    def __init__(self):
+    def __init__(self) -> None:
+        """Initialize the input queue and the radio reply state."""
         # VoiceIO limits the total capture size before feeding this queue.
-        self.microphone = SimpleQueue()
+        self.microphone: SimpleQueue[bytes] = SimpleQueue()
         self.released = Event()
         self.cancelled = Event()
         self._reply_lock = Lock()
-        self._reply = None
+        self._reply: str | None = None
         self._accepting_reply = False
         self._owns_radio = Event()
         self._last_output_end = -1
 
     @property
-    def owns_radio(self):
+    def owns_radio(self) -> bool:
         return self._owns_radio.is_set() and not self.cancelled.is_set()
 
-    def feed(self, pcm):
+    def feed(self, pcm: bytes) -> None:
         self.microphone.put(pcm)
 
-    def release(self):
+    def release(self) -> None:
         self.released.set()
 
-    def cancel(self):
+    def cancel(self) -> None:
         self.cancelled.set()
         self.released.set()
 
-    def offer_reply(self, text):
+    def offer_reply(self, text: str) -> bool:
         """Give this session one engineer reply while its route is still open."""
         with self._reply_lock:
             if not self._accepting_reply or self.cancelled.is_set():
@@ -68,7 +78,7 @@ class DuplexTurn:
             return True
 
     @contextmanager
-    def _open_session(self, api_key, model, voice, instructions):
+    def _open_session(self, api_key: str, model: str, voice: str, instructions: str) -> Iterator[ClientConnection]:
         with connect(LIVE_URL, additional_headers={"Authorization": f"Bearer {api_key}"},
                      open_timeout=4, close_timeout=0.5) as socket:
             self._send(socket, "session.start", session={
@@ -79,7 +89,10 @@ class DuplexTurn:
             })
             yield socket
 
-    def play_directive(self, api_key, model, voice, text, playback, *, delivery, still_current):
+    def play_directive(
+        self, api_key: str, model: str, voice: str, text: str, playback: PlayAudio, *,
+        delivery: str, still_current: Callable[[], bool],
+    ) -> None:
         """Speak an alert or typed reply in a Live session with no microphone input."""
         instructions = (
             "Speak the race engineer's commentary exactly and in full. "
@@ -92,7 +105,10 @@ class DuplexTurn:
                     playback(lambda output: self._speak(socket, text, output, still_current=still_current))
                     return
 
-    def run(self, api_key, model, voice, deliver, playback, on_unavailable, *, delivery: str):
+    def run(
+        self, api_key: str, model: str, voice: str, deliver: Callable[[str], None],
+        playback: PlayAudio, on_unavailable: Callable[[str | None], None], *, delivery: str,
+    ) -> None:
         """Run one driver turn on the GPT-Live voice worker."""
         transcript = None
         spoken = False
@@ -115,17 +131,19 @@ class DuplexTurn:
                 deliver(transcript)
                 text = self._wait_for_reply(socket)
                 if text and not self.cancelled.is_set():
-                    def render(enqueue):
-                        def output(pcm):
+                    reply = text
+                    # Record whether the stream supplied audio so a failed render can fall back.
+                    def render(enqueue: Callable[[bytes], None]) -> int:
+                        def output(pcm: bytes) -> None:
                             nonlocal spoken
                             enqueue(pcm)
                             spoken = True
 
-                        return self._speak(socket, text, output)
+                        return self._speak(socket, reply, output)
 
                     playback(render)
-        except Exception as exc:
-            LOGGER.warning("Duplex session ended: %s", exc)
+        except (WebSocketException, OSError, RuntimeError, ValueError):
+            LOGGER.exception("Duplex session ended")
         finally:
             # Atomically take an accepted reply even when the connection died
             # between offer_reply and the next read.
@@ -139,10 +157,8 @@ class DuplexTurn:
                 elif text and not spoken:
                     on_unavailable(text)
 
-    def _listen(self, socket):
-        import numpy as np
-
-        fragments = {}
+    def _listen(self, socket: ClientConnection) -> str:
+        fragments: dict[tuple[int, int], str] = {}
         pending = bytearray()
         ready = False
         next_send = 0.0
@@ -184,7 +200,7 @@ class DuplexTurn:
                 break
         return "".join(fragments[key] for key in sorted(fragments)).strip() if self.released.is_set() else ""
 
-    def _wait_for_reply(self, socket):
+    def _wait_for_reply(self, socket: ClientConnection) -> str | None:
         deadline = monotonic() + 12
         next_silence = monotonic()
         while not self.cancelled.is_set() and monotonic() < deadline:
@@ -195,9 +211,10 @@ class DuplexTurn:
             self._receive(socket)
         return None
 
-    def _speak(self, socket, text, enqueue, *, still_current=None):
-        import numpy as np
-
+    def _speak(
+        self, socket: ClientConnection, text: str, enqueue: Callable[[bytes], None], *,
+        still_current: Callable[[], bool] | None = None,
+    ) -> int:
         self._send(socket, "session.commentary.append", event_id=uuid4().hex,
                    delegation_id=None, content=text)
         next_silence = monotonic()
@@ -239,7 +256,7 @@ class DuplexTurn:
                 bytes_played += len(pcm)
         return bytes_played
 
-    def _keep_timing(self, socket, next_silence):
+    def _keep_timing(self, socket: ClientConnection, next_silence: float) -> float:
         now = monotonic()
         if now >= next_silence:
             self._append_audio(socket, SILENCE)
@@ -247,22 +264,25 @@ class DuplexTurn:
         return next_silence
 
     @classmethod
-    def _append_audio(cls, socket, pcm):
+    def _append_audio(cls, socket: ClientConnection, pcm: bytes) -> None:
         cls._send(socket, "session.input_audio.append", audio=base64.b64encode(pcm).decode("ascii"))
 
     @staticmethod
-    def _send(socket, event_type, **fields):
+    def _send(socket: ClientConnection, event_type: str, **fields: Any) -> None:
         socket.send(json.dumps({"type": event_type, **fields}))
 
-    def _receive(self, socket):
+    def _receive(self, socket: ClientConnection) -> dict:
         try:
             event = json.loads(socket.recv(timeout=0.04))
         except TimeoutError:
             return {}
+        if not isinstance(event, dict):
+            raise ValueError("Expected a Live event object")
         if event.get("type") == "error":
             raise RuntimeError(event.get("error", {}).get("message", "Live reported an error"))
         if event.get("type") == "session.closed":
             raise ConnectionError("Live closed the session")
-        if event.get("type") == "session.output_audio.delta" and isinstance(event.get("end_ms"), int):
-            self._last_output_end = max(self._last_output_end, event["end_ms"])
+        end = event.get("end_ms")
+        if event.get("type") == "session.output_audio.delta" and isinstance(end, int):
+            self._last_output_end = max(self._last_output_end, end)
         return event

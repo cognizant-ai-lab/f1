@@ -12,7 +12,7 @@ metadata {
 
 # Load shared LLM configuration from single source of truth
 include "registries/llm_config.hocon",
-include "registries/recent_telemetry.hocon",
+include "registries/telemetry_tools.hocon",
 
 tools = [
     {
@@ -23,7 +23,7 @@ tools = [
         instructions =
 """
 You are the tactical strategy specialist for the F1 simulator.
-Call recent_telemetry to verify the lap number, position, compound, track limits, penalties or lap validity when they affect the plan. Use sector times and gaps only when supplied by the race engineer or an alert.
+Call recent_telemetry_tool to verify the lap number, position, compound, track limits, penalties or lap validity when they affect the plan. Use sector times and gaps only when supplied by the race engineer or an alert.
 For a direct consultation about DRS, Straight Mode, or Overtake, call `deployment_info` for the requested fact. Answer the Race Engineer in one or two sentences, including when no action is needed or the reading is unavailable or stale.
 
 DEPLOYMENT LOOKUPS
@@ -54,29 +54,8 @@ Rules:
 - For other unsolicited alerts with nothing actionable, reply exactly `Copy`.
 - Formatting rule: Never use Title Case. Use Sentence case for headers and proper case for body text.
 """
-        tools = ["recent_telemetry", "deployment_info"]
+        tools = ["recent_telemetry_tool", "deployment_info"]
     },
     ${recent_telemetry_tool},
-    {
-        name = "deployment_info"
-        class = "telemetry_server.race_telemetry_tool.RaceTelemetryTool"
-        function {
-            description = "Read live DRS, Straight Mode, and Overtake status and controls. Check current flags before recommending deployment."
-            parameters {
-                type = "object"
-                properties {
-                    topic {
-                        type = "string"
-                        description = "Use aero or overtake for status, aero_control or overtake_control for the button, aero_change for a Straight Mode dropout, and flags for race conditions."
-                        enum = ["aero", "aero_control", "aero_change", "overtake", "overtake_control", "flags"]
-                    }
-                    question {
-                        type = "string"
-                        description = "The focused question about the mode, button, or race conditions."
-                    }
-                }
-                required = ["topic", "question"]
-            }
-        }
-    }
+    ${deployment_info_tool}
 ]
