@@ -93,13 +93,13 @@ class BaseAgentDispatcher:
         try:
             return await asyncio.to_thread(agent.process_messages, messages)
         finally:
-            updated_state = getattr(agent, "conversation_state", {})
-            data = updated_state.get("sly_data")
+            updated_state = getattr(agent, "conversation_state", None)
+            data = updated_state.get("sly_data") if context and isinstance(updated_state, dict) else None
             if context and isinstance(data, dict):
                 for key, value in context.items():
                     if data.get(key) is value:
                         data.pop(key)
-                if not data:
+                if not data and isinstance(updated_state, dict):
                     updated_state.update(sly_data=None)
 
     def _tool_context(self) -> dict:
