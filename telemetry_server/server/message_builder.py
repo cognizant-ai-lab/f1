@@ -258,7 +258,7 @@ class MessageBuilder:
         if identity != self._strategy_identity or (
             self._strategy_session_time is not None and session_time < self._strategy_session_time
         ):
-            self._dispatch.strategy.cancel_lap_checks()
+            self._dispatch.strategy.reset()
             self._strategy_identity = identity
             self._strategy_lap = None
             self._strategy_invalid = False
@@ -274,11 +274,12 @@ class MessageBuilder:
             messages.append(f"From Telemetry: Lap {lap} is invalid. Reset for the next lap.")
         if warnings > self._strategy_warnings:
             messages.append(f"From Telemetry: Track limits warning count is {warnings}.")
-        if lap and lap != self._strategy_lap:
-            self._dispatch.strategy.queue_lap_check(
+        new_lap = bool(lap) and lap != self._strategy_lap
+        if new_lap:
+            messages.append(
                 f"From Telemetry: Per-lap strategy check. Lap {lap}, "
                 f"position P{data.get('m_carPosition', '?')}. Check Overtake."
             )
         self._strategy_lap, self._strategy_invalid, self._strategy_warnings = lap, invalid, warnings
         if messages:
-            self._dispatch.strategy.queue(messages)
+            self._dispatch.strategy.queue(messages, immediate=new_lap)

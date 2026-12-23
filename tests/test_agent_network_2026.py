@@ -112,27 +112,27 @@ class TestAgentNetwork2026:
         manager.set_season(2026)
         manager.strategy.agent = Mock()
         manager.strategy.queue = Mock()
-        manager.strategy.queue_lap_check = Mock()
         header = {"m_packetFormat": 2026, "m_sessionUID": 1, "m_playerCarIndex": 0, "m_sessionTime": 1.0}
         lap = {"m_currentLapNum": 1, "m_carPosition": 2, "m_currentLapInvalid": 0,
                "m_cornerCuttingWarnings": 0}
         state = {6: header, 2: {**header, "m_lapData": [lap]}}
         server.message_builder._update_strategy(state)
         server.message_builder._update_strategy(state)
-        manager.strategy.queue.assert_not_called()
-        assert manager.strategy.queue_lap_check.call_count == 1
-        assert "Per-lap strategy check. Lap 1" in manager.strategy.queue_lap_check.call_args.args[0]
+        assert manager.strategy.queue.call_count == 1
+        assert manager.strategy.queue.call_args.kwargs.get("immediate") is True
+        assert any("Per-lap strategy check. Lap 1" in item for item in manager.strategy.queue.call_args.args[0])
         lap.update(m_currentLapInvalid=1, m_cornerCuttingWarnings=1)
         server.message_builder._update_strategy(state)
         server.message_builder._update_strategy(state)
-        assert manager.strategy.queue.call_count == 1
+        assert manager.strategy.queue.call_count == 2
+        assert manager.strategy.queue.call_args.kwargs.get("immediate") is False
         assert any("invalid" in item for item in manager.strategy.queue.call_args.args[0])
         lap.update(m_currentLapNum=2)
         server.message_builder._update_strategy(state)
         server.message_builder._update_strategy(state)
-        assert manager.strategy.queue.call_count == 2
-        assert manager.strategy.queue_lap_check.call_count == 2
-        assert "Per-lap strategy check. Lap 2" in manager.strategy.queue_lap_check.call_args.args[0]
+        assert manager.strategy.queue.call_count == 3
+        assert manager.strategy.queue.call_args.kwargs.get("immediate") is True
+        assert any("Per-lap strategy check. Lap 2" in item for item in manager.strategy.queue.call_args.args[0])
 
     def test_routine_strategy_status_stays_in_context(self):
         server = TelemetryServer()
@@ -143,44 +143,22 @@ class TestAgentNetwork2026:
         assert result.get("reports")[0].get("text") == "From Strategy Engineer: Status: Lap 2, P2."
         assert not manager.race_engineer.pending
 
-    def test_strategy_lap_check_waits_18_seconds_but_track_limits_are_urgent(self):
+    def test_lap_check_dispatches_immediately_with_pending_track_limits(self):
+        """The new lap starts a strategy call even when a warning is waiting to dispatch."""
         async def drive():
             dispatcher = TelemetryServer().dispatch_manager.strategy
-            loop = asyncio.get_running_loop()
-            before = loop.time()
-            dispatcher.queue_lap_check("From Telemetry: Per-lap strategy check. Lap 2.")
-            routine = next(iter(dispatcher._lap_check_handles))
-            assert before + 18 <= routine.when() <= loop.time() + 18
-            before = loop.time()
-            dispatcher.queue(["From Telemetry: Track limits warning count is 1."])
-            assert not routine.cancelled()
-            assert before + 0.5 <= dispatcher.batch_handle.when() <= loop.time() + 0.5
-            dispatcher.reset()
-            assert routine.cancelled()
-
-        asyncio.run(drive())
-
-    def test_urgent_track_limits_do_not_advance_lap_reminder(self):
-        async def drive():
-            dispatcher = TelemetryServer().dispatch_manager.strategy
-            dispatcher.LAP_CHECK_DELAY = 0.1
-            dispatcher.URGENT_DELAY = 0.001
+            dispatcher.batch_delay = 10
             dispatcher.agent = Mock()
-            urgent, reminder = asyncio.Event(), asyncio.Event()
-
-            async def respond(messages):
-                if any("Track limits" in message for message in messages):
-                    urgent.set()
-                if any("Per-lap" in message for message in messages):
-                    reminder.set()
-                return "Copy"
-
-            dispatcher._run_agent = respond
-            dispatcher.queue_lap_check("From Telemetry: Per-lap strategy check. Lap 2.")
-            dispatcher.queue(["From Telemetry: Track limits warning count is 1."])
-            await asyncio.wait_for(urgent.wait(), 1)
-            assert not reminder.is_set()
-            await asyncio.wait_for(reminder.wait(), 1)
+            warned = asyncio.Event()
+            dispatcher._run_agent = AsyncMock(side_effect=lambda messages: warned.set() or "Copy")
+            warning = "From Telemetry: Track limits warning count is 1."
+            lap_check = "From Telemetry: Per-lap strategy check. Lap 2."
+            dispatcher.queue([warning])
+            pending = dispatcher.batch_handle
+            dispatcher.queue([lap_check], immediate=True)
+            await asyncio.wait_for(warned.wait(), 1)
+            assert pending.cancelled()
+            dispatcher._run_agent.assert_awaited_once_with([warning, lap_check])
             dispatcher.reset()
 
         asyncio.run(drive())
@@ -194,12 +172,13 @@ class TestAgentNetwork2026:
             header = {"m_packetFormat": 2026, "m_sessionUID": 1, "m_playerCarIndex": 0, "m_sessionTime": 5.0}
             state = {6: header, 2: {**header, "m_lapData": [{"m_currentLapNum": 2}]}}
             server.message_builder._update_strategy(state)
-            old = next(iter(manager.strategy._lap_check_handles))
+            old = manager.strategy.batch_handle
             state[6] = {**header, "m_sessionTime": 3.0}
             state[2] = {**state[2], "m_sessionTime": 3.0, "m_lapData": [{"m_currentLapNum": 1}]}
             server.message_builder._update_strategy(state)
             assert old.cancelled()
-            assert len(manager.strategy._lap_check_handles) == 1
+            assert any("Per-lap strategy check. Lap 1" in item for item in manager.strategy.pending)
+            assert all("Per-lap strategy check. Lap 2" not in item for item in manager.strategy.pending)
             manager.strategy.reset()
 
         asyncio.run(drive())
