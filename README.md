@@ -163,14 +163,11 @@ Then choose the agent you want to test and send it a message.
 
 ## LLM Configuration
 
-The agent networks use [Neuro SAN Studio](https://github.com/cognizant-ai-lab/neuro-san-studio) for multi-agent orchestration. LLM provider settings live in `registries/llm_config.hocon`. To switch providers, set the `class` and `model_name` keys:
+The agent networks use OpenAI GPT-6.1 Terra through the Responses API.
+Set `OPENAI_API_KEY` in `.env`.
 
-```hocon
-"llm_config": {
-    "class": "anthropic",
-    "model_name": "claude-sonnet-4-20250514",
-}
-```
+To switch providers, replace the `llm_config` block in `registries/llm_config.hocon` with the new provider's settings.
+Set the corresponding API key in `.env`.
 
 | LLM Provider   | `class` Value  | Links for model names |
 |----------------|----------------|-----------------------|
@@ -181,12 +178,6 @@ The agent networks use [Neuro SAN Studio](https://github.com/cognizant-ai-lab/ne
 | NVIDIA         | `nvidia`       | [NVIDIA models](https://build.nvidia.com/explore/discover) |
 | Ollama         | `ollama`       | [Ollama library](https://ollama.com/library) |
 | OpenAI         | `openai`       | [OpenAI models](https://platform.openai.com/docs/models) |
-
-Add your provider's API key to `.env` (loaded automatically on startup):
-```
-ANTHROPIC_API_KEY=sk-ant-...
-# or OPENAI_API_KEY=sk-...
-```
 
 For full details on LLM configuration options (temperature, max_tokens, per-agent overrides, etc.), see the [Neuro SAN Studio User Guide](https://github.com/cognizant-ai-lab/neuro-san-studio/blob/main/docs/user_guide.md).
 
