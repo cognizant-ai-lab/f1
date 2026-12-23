@@ -29,6 +29,7 @@ from telemetry_server.server.websocket_server import WebSocketServer
 from telemetry_server.telemetry_state_adapter import TelemetryStateAdapter
 from telemetry_server.timing_processor import TimingProcessor
 from telemetry_server.track_location_provider import TrackLocationProvider
+from telemetry_server.voice_io import VoiceIO
 
 WS_HOST = "0.0.0.0"
 WS_PORT = 8765
@@ -47,6 +48,7 @@ class TelemetryServer:
         self.session_histories: dict[int, dict] = {}
         self.adapter: TelemetryStateAdapter = self._create_adapter(self.state)
         self.session_time: float = 0.0
+        self.voice_io: VoiceIO | None = None
 
         # Timing processor
         self.timing_processor = TimingProcessor()
@@ -89,6 +91,7 @@ class TelemetryServer:
             state_fn=lambda: self.state,
             session_histories_fn=lambda: self.session_histories,
             telemetry_history=self.agent_telemetry,
+            voice_status_fn=lambda: self.voice_io.status() if self.voice_io else {"available": False},
         )
 
         # WebSocket server
@@ -97,6 +100,7 @@ class TelemetryServer:
             port=WS_PORT,
             message_builder=self.message_builder,
             dispatch_manager=self.dispatch_manager,
+            voice_io_fn=lambda: self.voice_io,
         )
 
         # Telemetry input (UDP / replay)
@@ -148,18 +152,26 @@ class TelemetryServer:
         else:
             print("Agents disabled — running in telemetry-only mode")
 
-        print(f"Starting WebSocket server on ws://{WS_HOST}:{WS_PORT}")
-        async with self.websocket_server.serve():
-            if args.replay:
-                speed_str = args.speed.rstrip("x")
-                try:
-                    speed = float(speed_str)
-                except ValueError as exc:
-                    raise SystemExit(f"invalid --speed value: {args.speed} (expected Nx, e.g. 2x, 10x)") from exc
-                max_gap = None if args.keep_pauses else 0.5
-                await self.telemetry_input.f1bin_replay(args.replay, speed, max_gap=max_gap)
-            else:
-                await self.telemetry_input.udp_reader(args.capture)
+        if self.agents_enabled and os.getenv("RACE_VOICE_ENABLED", "true").lower() not in ("0", "false", "off"):
+            self.voice_io = VoiceIO(self.dispatch_manager.race_engineer, asyncio.get_running_loop())
+            self.voice_io.start()
+        try:
+            print(f"Starting WebSocket server on ws://{WS_HOST}:{WS_PORT}")
+            async with self.websocket_server.serve():
+                if args.replay:
+                    speed_str = args.speed.rstrip("x")
+                    try:
+                        speed = float(speed_str)
+                    except ValueError as exc:
+                        raise SystemExit(f"invalid --speed value: {args.speed} (expected Nx, e.g. 2x, 10x)") from exc
+                    max_gap = None if args.keep_pauses else 0.5
+                    await self.telemetry_input.f1bin_replay(args.replay, speed, max_gap=max_gap)
+                else:
+                    await self.telemetry_input.udp_reader(args.capture)
+        finally:
+            if self.voice_io is not None:
+                self.voice_io.stop()
+                self.voice_io = None
 
 
 async def main() -> None:

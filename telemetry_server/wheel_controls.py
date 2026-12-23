@@ -31,6 +31,10 @@ class WheelControls:
     def answer(cls, transcript: str) -> str | None:
         """Look up the physical input or action requested through the wheel tool."""
         question = transcript.lower().replace("’", "'")
+        words = f" {cls._words(question)} "
+        if any(phrase in words for phrase in (" push to talk ", " ptt ", " talk to the engineer ")):
+            return ("When voice is enabled, hold wheel button 3 if a wheel is detected; "
+                    "otherwise hold Space. Release to send.")
         path = os.environ.get("F1_WHEEL_BINDINGS_FILE", "").strip()
         if not path:
             return None
@@ -40,7 +44,6 @@ class WheelControls:
             logger.warning("Cannot read wheel bindings from %s: %s", path, error)
             return None
 
-        words = f" {cls._words(question)} "
         button = cls._BUTTON_NUMBER.search(question)
         best_match = ""
         response = None
