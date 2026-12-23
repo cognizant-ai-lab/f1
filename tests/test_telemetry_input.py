@@ -1,0 +1,38 @@
+"""Tests for the live telemetry reader."""
+
+import asyncio
+from struct import error as StructError
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import AsyncMock
+from unittest.mock import Mock
+from unittest.mock import patch
+
+from telemetry_server.server.telemetry_input import TelemetryInput
+
+
+class TelemetryInputTest(IsolatedAsyncioTestCase):
+    """Check that decode errors do not stop live telemetry."""
+
+    async def test_udp_reader_continues_after_decode_errors(self) -> None:
+        """Skip failed decodes and store the next decoded packet."""
+        server = Mock()
+        server.adapter.session_uid = 0
+        decoded = {"m_packetId": 0}
+        with (
+            patch("telemetry_server.server.telemetry_input.UdpListener") as listener_class,
+            patch("telemetry_server.server.telemetry_input.PacketDecoder") as decoder_class,
+        ):
+            listener = listener_class.return_value
+            listener.start = AsyncMock()
+            listener.queue.get = AsyncMock(side_effect=(b"first", b"second", b"third", asyncio.CancelledError()))
+            decoder_class.return_value.decode.side_effect = (
+                StructError("invalid length"), KeyError("unsupported format"), decoded,
+            )
+
+            with self.assertLogs("telemetry_server.server.telemetry_input", level="DEBUG") as logs:
+                with self.assertRaises(asyncio.CancelledError):
+                    await TelemetryInput(server).udp_reader(capture=False)
+
+            self.assertEqual(len(logs.records), 2)
+            server.store_packet.assert_called_once_with(0, decoded)
+            listener.stop.assert_called_once_with()

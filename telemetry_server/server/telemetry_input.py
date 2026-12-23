@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
+from struct import error as StructError
 from typing import TYPE_CHECKING
 
 from common.f1_capture.capture_session import CaptureSession
@@ -13,6 +15,9 @@ from common.f1_decoder.packet_decoder import PacketDecoder
 
 if TYPE_CHECKING:
     from telemetry_server.telemetry_server import TelemetryServer
+
+
+logger = logging.getLogger(__name__)
 
 
 class TelemetryInput:
@@ -34,7 +39,7 @@ class TelemetryInput:
         self._prev_session_uid: int = 0
 
     async def udp_reader(self, capture: bool) -> None:
-        """Read F1 25 UDP packets and update shared state, broadcasting on each telemetry frame (packet 6)."""
+        """Read F1 UDP packets and update shared state, broadcasting on each telemetry frame (packet 6)."""
         server = self._server
         listener = UdpListener(port=self.UDP_PORT)
         decoder = PacketDecoder()
@@ -50,9 +55,14 @@ class TelemetryInput:
         try:
             while True:
                 datagram = await listener.queue.get()
-                header = decoder.decode_header(datagram)
-                packet_id = header["m_packetId"]
-                server.store_packet(packet_id, decoder.decode(datagram))
+                try:
+                    decoded = decoder.decode(datagram)
+                except (KeyError, StructError):
+                    logger.debug("Skipping undecodable F1 UDP packet", exc_info=True)
+                    continue
+
+                packet_id = decoded.get("m_packetId", -1)
+                server.store_packet(packet_id, decoded)
 
                 if capture_session:
                     capture_session.process(datagram, decode=False)
