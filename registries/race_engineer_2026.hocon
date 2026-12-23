@@ -190,22 +190,26 @@ Answer in one or two sentences. State when a reading is missing or stale. Do not
     },
     {
         name = "damage_telemetry"
-        class = "telemetry_server.damage_telemetry_tool.DamageTelemetryTool"
+        class = "telemetry_server.role_telemetry.RoleTelemetryTool"
+        args = { role = "damage_engineer" }
         function { description = "Read recent damage and brake telemetry.", parameters = ${recent_telemetry_tool.function.parameters} }
     },
     {
         name = "tyres_telemetry"
-        class = "telemetry_server.tyres_telemetry_tool.TyresTelemetryTool"
+        class = "telemetry_server.role_telemetry.RoleTelemetryTool"
+        args = { role = "tyres_engineer" }
         function { description = "Read recent tyre telemetry.", parameters = ${recent_telemetry_tool.function.parameters} }
     },
     {
         name = "power_unit_telemetry"
-        class = "telemetry_server.power_unit_telemetry_tool.PowerUnitTelemetryTool"
+        class = "telemetry_server.role_telemetry.RoleTelemetryTool"
+        args = { role = "power_unit_engineer" }
         function { description = "Read recent power unit and battery telemetry.", parameters = ${recent_telemetry_tool.function.parameters} }
     },
     {
         name = "strategy_telemetry"
-        class = "telemetry_server.strategy_telemetry_tool.StrategyTelemetryTool"
+        class = "telemetry_server.role_telemetry.RoleTelemetryTool"
+        args = { role = "strategy_engineer" }
         function { description = "Read recent lap and strategy telemetry.", parameters = ${recent_telemetry_tool.function.parameters} }
     },
     {

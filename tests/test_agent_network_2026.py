@@ -19,7 +19,7 @@ from neuro_san.internals.run_context.langchain.llms.default_llm_factory import D
 from neuro_san.internals.run_context.langchain.llms.langchain_llm_resources import LangChainLlmResources
 
 from telemetry_server.agent_season_selector import AgentSeasonSelector
-from telemetry_server.agents.race_engineer_agent_2026 import RaceEngineerAgent2026
+from telemetry_server.agents.engineer_agent import EngineerAgent
 from telemetry_server.server.telemetry_input import TelemetryInput
 from telemetry_server.telemetry_server import TelemetryServer
 
@@ -65,7 +65,7 @@ class TestAgentNetwork2026:
         assert manager.season == 2026
         assert manager.reinit_agents.call_count == 2
         assert [name for name, _, _ in manager._agent_defs()] == [
-            "DamageAgent2026", "TyresAgent2026", "PowerUnitAgent2026", "StrategyAgent2026", "RaceEngineerAgent2026",
+            "damage_engineer", "tyres_engineer", "power_unit_engineer", "strategy_engineer", "race_engineer",
         ]
         manager.race_engineer.agent = Mock()
         server.store_packet(16, {**base, "m_carTelemetry2Data": [{"m_2026Regulations": 255}]})
@@ -294,7 +294,7 @@ class TestAgentNetwork2026:
         monkeypatch.setenv("AGENT_TOOL_PATH", "telemetry_server")
         monkeypatch.setenv("LANGFUSE_ENABLED", "false")
         monkeypatch.setenv("LANGSMITH_TRACING", "false")
-        monkeypatch.setattr(RaceEngineerAgent2026, "THINKING_DIR", str(tmp_path))
+        monkeypatch.setattr(EngineerAgent, "THINKING_DIR", str(tmp_path))
         seen = set()
         tool_results = []
 
@@ -329,7 +329,7 @@ class TestAgentNetwork2026:
         server.agent_telemetry.record_reports("tyres_engineer", ["ALERT WARNING Tyre wear is rising."])
         server.agent_telemetry.record_reports("damage_engineer", ["ALERT WARNING Wing damage."])
         lead = server.dispatch_manager.race_engineer
-        lead.reinit(RaceEngineerAgent2026())
+        lead.reinit(EngineerAgent("race_engineer_2026"))
         try:
             answer = asyncio.run(lead._run_agent(["From Fernando: Which tyres am I on?"]))
             assert answer == "To Fernando: Medium tyres."
@@ -348,11 +348,12 @@ class TestAgentNetwork2026:
         monkeypatch.setattr(DefaultLlmFactory, "create_llm", lambda *_args, **_kwargs: LangChainLlmResources(model))
         manager = TelemetryServer().dispatch_manager
         manager.set_season(2026)
-        for _, agent_class, _ in manager._agent_defs():
-            monkeypatch.setattr(agent_class, "THINKING_DIR", str(tmp_path))
+        monkeypatch.setattr(EngineerAgent, "THINKING_DIR", str(tmp_path))
         manager.init_agents()
         try:
-            assert all(dispatcher.agent is not None for _, _, dispatcher in manager._agent_defs())
+            for role, _, dispatcher in manager._agent_defs():
+                assert dispatcher.agent is not None
+                assert f"{role}_2026" in dispatcher.agent.session.agent_network.agent_spec_map
         finally:
             for _, _, dispatcher in manager._agent_defs():
                 if dispatcher.agent is not None:
@@ -363,7 +364,7 @@ class TestAgentNetwork2026:
         monkeypatch.setenv("AGENT_TOOL_PATH", "telemetry_server")
         monkeypatch.setenv("LANGFUSE_ENABLED", "false")
         monkeypatch.setenv("LANGSMITH_TRACING", "false")
-        monkeypatch.setattr(RaceEngineerAgent2026, "THINKING_DIR", str(tmp_path))
+        monkeypatch.setattr(EngineerAgent, "THINKING_DIR", str(tmp_path))
         tool_results = []
 
         class ScriptedModel(FakeMessagesListChatModel):
@@ -397,7 +398,7 @@ class TestAgentNetwork2026:
         extra = {"m_2026Regulations": 1, "m_activeAeroMode": 0, "m_activeAeroAvailable": 1}
         server.store_packet(16, {**header, "m_carTelemetry2Data": [extra]})
         lead = server.dispatch_manager.race_engineer
-        lead.reinit(RaceEngineerAgent2026())
+        lead.reinit(EngineerAgent("race_engineer_2026"))
         try:
             answer = asyncio.run(lead._run_agent(["From Fernando: Is Straight Mode available?"]))
             assert answer == "To Fernando: Straight Mode is available."

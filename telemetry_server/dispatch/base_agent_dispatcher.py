@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any
+from typing import Callable
 
 from telemetry_server.agent_telemetry import TELEMETRY_READER_KEY
 from telemetry_server.alerts.alert_utils import format_session_time
@@ -38,8 +39,8 @@ class BaseAgentDispatcher:
         self.in_flight: bool = False
         self.pending: list[str] = []
         self.batch_handle: asyncio.TimerHandle | None = None
-        self.telemetry_reader_fn = None
-        self.telemetry_reports_fn = None
+        self.telemetry_reader_fn: Callable[[], Callable[..., dict]] | None = None
+        self.telemetry_reports_fn: Callable[[list[str]], None] | None = None
 
     def queue(self, alert_texts: list[str]) -> None:
         """Add alert texts to the pending list and (re)start the batch timer."""
@@ -107,9 +108,11 @@ class BaseAgentDispatcher:
 
     def _tool_context(self) -> dict:
         """Bind this agent's telemetry reader to the current session."""
-        if self.telemetry_reader_fn is None:
+        reader_factory = self.telemetry_reader_fn
+        if not callable(reader_factory):
             return {}
-        return {TELEMETRY_READER_KEY: self.telemetry_reader_fn()}
+        # The dispatch manager binds this factory after construction.
+        return {TELEMETRY_READER_KEY: reader_factory()}  # pylint: disable=not-callable
 
     def _on_response(self, response: str) -> None:
         """Handle a non-copy-ack response from the agent.
