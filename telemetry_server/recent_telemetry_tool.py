@@ -4,9 +4,9 @@ import json
 
 from neuro_san.interfaces.coded_tool import CodedTool
 
-from telemetry_server.agent_telemetry import DEFAULT_WINDOW_SECONDS
-from telemetry_server.agent_telemetry import MAX_WINDOW_SECONDS
-from telemetry_server.agent_telemetry import TELEMETRY_READER_KEY
+from telemetry_server.agent_telemetry_history import DEFAULT_WINDOW_SECONDS
+from telemetry_server.agent_telemetry_history import MAX_WINDOW_SECONDS
+from telemetry_server.agent_telemetry_history import TELEMETRY_READER_KEY
 
 
 class RecentTelemetryTool(CodedTool):

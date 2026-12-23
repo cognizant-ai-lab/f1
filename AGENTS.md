@@ -155,3 +155,4 @@ Live capture and replay use the `.f1bin` format through `common.f1_capture`.
 
 - `OPENAI_API_KEY` — required for LLM calls
 - `AGENT_MANIFEST_FILE` — defaults to `registries/manifest.hocon`
+- `F1_WHEEL_BINDINGS_FILE` — optional wheel profile. See [Registry tools](docs/registry_tools.md).

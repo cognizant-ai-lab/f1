@@ -13,7 +13,7 @@ metadata {
 
 # Load the shared LLM configuration from a single source of truth.
 include "registries/llm_config.hocon",
-include "registries/recent_telemetry.hocon",
+include "registries/telemetry_tools.hocon",
 
 tools = [
     {
@@ -74,64 +74,17 @@ Rules:
    Share relevant cross-domain context with the appropriate engineer so they can refine their assessments.
 
 Use these tools to check current information before answering:
- - `recent_telemetry` checks recent lap, position, penalty and specialist reports. Its default window is 10 seconds.
+ - `recent_telemetry_tool` checks recent lap, position, penalty and specialist reports. Its default window is 10 seconds.
  - `live_leaderboard` checks the current game order, driver names, gaps and fastest reported valid lap.
  - `race_info` checks nearby cars, flags, incidents, penalties, laps, pit status and configured wheel bindings.
  - `deployment_info` checks DRS and Overtake status, controls and flags.
  - If a tool reports unavailable data or a missing wheel profile, say the information is unavailable.
  - Do not infer that DRS or Overtake is available from a gap or button mapping alone.
 """
-        tools = ["recent_telemetry", "live_leaderboard", "race_info", "deployment_info"]
+        tools = ["recent_telemetry_tool", "live_leaderboard", "race_info", "deployment_info"]
     },
     ${recent_telemetry_tool},
-    {
-        name = "live_leaderboard"
-        class = "telemetry_server.live_leaderboard_tool.LiveLeaderboardTool"
-        function {
-            description = "Read the current in-game standings and fastest reported valid lap."
-            parameters {
-                type = "object"
-                properties {
-                    position { type = "int", description = "Optional position, starting at 1.", minimum = 1, maximum = 24 }
-                }
-                required = []
-            }
-        }
-    },
-    {
-        name = "race_info"
-        class = "telemetry_server.race_telemetry_tool.RaceTelemetryTool"
-        function {
-            description = "Read current race information or a configured wheel binding."
-            parameters {
-                type = "object"
-                properties {
-                    topic {
-                        type = "string"
-                        enum = ["nearby", "flags", "incident", "penalties", "lap", "pit_status", "wheel"]
-                    }
-                    question { type = "string", description = "The driver's focused question." }
-                }
-                required = ["topic", "question"]
-            }
-        }
-    },
-    {
-        name = "deployment_info"
-        class = "telemetry_server.race_telemetry_tool.RaceTelemetryTool"
-        function {
-            description = "Check DRS, Overtake or flags. Wheel controls require a configured profile."
-            parameters {
-                type = "object"
-                properties {
-                    topic {
-                        type = "string"
-                        enum = ["aero", "aero_control", "overtake", "overtake_control", "flags"]
-                    }
-                    question { type = "string", description = "The driver's focused question." }
-                }
-                required = ["topic", "question"]
-            }
-        }
-    }
+    ${live_leaderboard_tool},
+    ${race_info_tool},
+    ${deployment_info_tool}
 ]

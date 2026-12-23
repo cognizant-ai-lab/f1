@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any
+from typing import Callable
 
 from telemetry_server.alerts.alert_utils import format_session_time
 from telemetry_server.alerts.alert_utils import is_copy_ack
@@ -36,22 +37,23 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
         self.responses_log: list[dict] = []
         # Set after construction via set_specialist_dispatchers()
         self._specialist_dispatchers: dict[str, tuple[BaseAgentDispatcher, list[dict]]] = {}
-        self.race_tools = None
+        self.race_tools: RaceTools | None = None
 
     def _tool_context(self) -> dict:
         """Connect the race engineer to live lookups."""
         context = super()._tool_context()
         loop = asyncio.get_running_loop()
 
-        if self.race_tools is not None:
-            async def read(fn, *args):
+        if (race_tools := self.race_tools) is not None:
+            # Run synchronous lookups on the telemetry loop while the agent runs in its worker thread.
+            async def read(fn: Callable[..., dict], *args: Any) -> dict:
                 return fn(*args)
 
             context[LIVE_LEADERBOARD_KEY] = lambda: asyncio.run_coroutine_threadsafe(
-                read(self.race_tools.live_leaderboard_report), loop,
+                read(race_tools.live_leaderboard_report), loop,
             )
             context[RACE_LOOKUP_KEY] = lambda topic, question: asyncio.run_coroutine_threadsafe(
-                read(self.race_tools.telemetry_report, topic, question,
+                read(race_tools.telemetry_report, topic, question,
                      RaceTools.RACE_INFO_TOPICS | RaceTools.STRATEGY_TOPICS), loop,
             )
         return context

@@ -13,4 +13,3 @@ Replace the example values with your own wheel configuration.
 
 The saved event leaderboard from the local simulator is not part of this repository.
 The live leaderboard uses the current game telemetry.
-F1 26 packet decoding comes from the separate telemetry change in PR #88.

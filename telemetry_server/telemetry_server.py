@@ -19,7 +19,7 @@ from common.f1_structs.f1_constants import MAX_CARS_2025
 from common.f1_structs.f1_constants import MAX_CARS_BY_FORMAT
 from dotenv import load_dotenv
 
-from telemetry_server.agent_telemetry import AgentTelemetryHistory
+from telemetry_server.agent_telemetry_history import AgentTelemetryHistory
 from telemetry_server.alerts.aero_alert_processor import AeroAlertProcessor
 from telemetry_server.alerts.pit_alert_processor import PitAlertProcessor
 from telemetry_server.alerts.pu_alert_processor import PuAlertProcessor

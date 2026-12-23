@@ -152,6 +152,8 @@ python -m telemetry_server --no-agents --replay data/f1_26_capture.f1bin --speed
 
 ## Agent network
 
+See [Registry tools](docs/registry_tools.md) for live lookups and the optional `F1_WHEEL_BINDINGS_FILE` profile.
+
 To test each agent independently, start Neuro SAN Studio:
 ```shell
 python -m run

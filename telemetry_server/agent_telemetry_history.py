@@ -5,6 +5,7 @@ from functools import partial
 from math import isfinite
 from threading import Lock
 from time import monotonic
+from typing import Callable
 
 from telemetry_server.alerts.alert_constants import BRAKE_TEMPS
 from telemetry_server.alerts.alert_constants import DAMAGE_PARTS
@@ -36,7 +37,8 @@ class AgentTelemetryHistory:
         return {key: value for key in keys if (value := values.get(key)) is not None
                 and (not isinstance(value, float) or isfinite(value))}
 
-    def __init__(self, clock=monotonic):
+    def __init__(self, clock: Callable[[], float] = monotonic) -> None:
+        """Initialize empty history with a clock for sample freshness."""
         self._clock = clock
         self._lock = Lock()
         self._generation = 0
@@ -74,7 +76,7 @@ class AgentTelemetryHistory:
             self._reset()
             self._identity = identity
 
-    def reader_for(self, role: str):
+    def reader_for(self, role: str) -> Callable[..., dict]:
         """Bind a tool call to one role and to the current session generation."""
         with self._lock:
             return partial(self.read, role, generation=self._generation)
@@ -85,7 +87,7 @@ class AgentTelemetryHistory:
             return {}
         if self._minimum_frame is not None and packet.get("m_overallFrameIdentifier", -1) <= self._minimum_frame:
             return {}
-        age = reference["m_sessionTime"] - packet.get("m_sessionTime", float("-inf"))
+        age = reference.get("m_sessionTime", float("inf")) - packet.get("m_sessionTime", float("-inf"))
         if not -0.25 <= age <= SOURCE_MAX_AGE_SECONDS:
             return {}
         array = _PLAYER_ARRAYS.get(packet_id)
