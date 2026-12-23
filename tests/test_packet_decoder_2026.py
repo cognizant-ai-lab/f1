@@ -1,6 +1,8 @@
 import struct
 import unittest
+from pathlib import Path
 
+from common.f1_capture.binary_reader import BinaryReader
 from common.f1_decoder.packet_decoder import PacketDecoder
 
 from telemetry_server.telemetry_state_adapter import TelemetryStateAdapter
@@ -78,6 +80,17 @@ class PacketDecoder2026Test(unittest.TestCase):
         self.assertEqual(len(state[6]["m_carTelemetryData"]), 22)
         self.assertEqual(power_unit["engineTemp"], 105)
         self.assertEqual(state[7]["m_carStatusData"][21]["m_ersDeployMode"], 3)
+
+    def test_recorded_2025_packets_decode(self) -> None:
+        """Decode real F1 25 race packets from cognizant-ai-lab/f1 PR #82."""
+        capture = Path(__file__).with_name("fixtures") / "real_2025_packets.f1bin"
+        packets = [self.decoder.decode(datagram) for _, datagram in BinaryReader(capture)]
+        expected_ids = (0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 15)
+
+        self.assertCountEqual((packet.get("m_packetId") for packet in packets), expected_ids)
+        self.assertEqual({packet.get("m_packetFormat") for packet in packets}, {2025})
+        state = {packet.get("m_packetId", -1): packet for packet in packets}
+        self.assertEqual(TelemetryStateAdapter(state).get_power_unit().get("engineTemp"), 110)
 
     def test_2025_packet_sizes(self):
         sizes = (1349, 753, 1285, 45, 1284, 1133, 1352, 1239,
