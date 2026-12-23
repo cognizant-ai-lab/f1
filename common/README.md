@@ -1,6 +1,6 @@
-# F1 25 Telemetry Capture & Replay
+# F1 Telemetry Capture & Replay
 
-Captures live F1 25 UDP telemetry to `.f1bin` binary files and replays them with a terminal dashboard.
+Captures F1 25 and F1 26 UDP telemetry to `.f1bin` binary files and replays them with a terminal dashboard.
 
 ## Prerequisites
 
@@ -31,6 +31,10 @@ python -m common.f1_capture --live --no-capture
 ```
 
 Capture files are written to `data/` by default. Use `--output <dir>` to change.
+The UDP packet format determines the filename prefix: `f125_` for 2025 and
+`f126_` for 2026. Set the game's UDP format to match the desired version;
+using a compatibility format names the file after that format. Each session is
+saved separately, with track, session type, and timestamp when available.
 
 ## Replay
 

@@ -68,6 +68,7 @@ class CaptureSession:
 
         # Session tracking
         self._current_session_uid: int | None = None
+        self._current_packet_format: int | None = None
         self._capture_ts: str = ""  # timestamp string for the current capture file
         self._file_renamed: bool = False
 
@@ -121,10 +122,11 @@ class CaptureSession:
         header = self._decoder.decode_header(datagram)
         packet_id = header["m_packetId"]
         session_uid = header["m_sessionUID"]
+        packet_format = header["m_packetFormat"]
 
         # Detect session change — open a new capture file
-        if session_uid != self._current_session_uid:
-            self._on_session_change(session_uid)
+        if (session_uid, packet_format) != (self._current_session_uid, self._current_packet_format):
+            self._on_session_change(session_uid, packet_format)
 
         # Decode and update state (skip if caller already handles this)
         if decode:
@@ -154,20 +156,22 @@ class CaptureSession:
         self._writer.write(datagram, timestamp_ns=now_ns)
         self.packets_captured += 1
 
-    def _on_session_change(self, session_uid: int) -> None:
+    def _on_session_change(self, session_uid: int, packet_format: int) -> None:
         """Handle a new session UID — close old file, open new one."""
         if self._writer is not None:
             self._writer.close()
             print(f"[CaptureSession] closed: {self._writer.path}")
 
         self._current_session_uid = session_uid
+        self._current_packet_format = packet_format
+        self._last_capture_ns.clear()
         self._file_renamed = False
         if self._owns_state:
             self.state.clear()
 
         if self._capture:
             self._capture_ts = time.strftime("%Y%m%d_%H%M%S")
-            path = self._output_dir / f"f1_25_capturing_{self._capture_ts}.f1bin"
+            path = self._available_path(f"{self._capture_prefix()}_capturing_{self._capture_ts}")
             self._writer = BinaryWriter(path)
             self._writer.open()
             print(f"[CaptureSession] capturing to: {path}")
@@ -184,8 +188,8 @@ class CaptureSession:
         track_slug = track.lower().split("(")[0].strip().replace(" ", "_")
         sess_slug = sess.replace(" ", "_")
 
-        new_name = f"f1_25_{track_slug}_{sess_slug}_{self._capture_ts}.f1bin"
-        new_path = self._writer.path.parent / new_name
+        new_path = self._available_path(f"{self._capture_prefix()}_{track_slug}_{sess_slug}_{self._capture_ts}")
+        new_name = new_path.name
 
         old_path = self._writer.path
         self._writer.close()
@@ -194,4 +198,19 @@ class CaptureSession:
         self._writer._path = new_path
         self._writer._file = open(new_path, "ab")  # reopen in append mode
         self._file_renamed = True
-        print(f"[CaptureSession] renamed: {old_path.name} → {new_name}")
+        print(f"[CaptureSession] renamed: {old_path.name} -> {new_name}")
+
+    def _capture_prefix(self) -> str:
+        """Identify captures using the UDP packet format, not a hard-coded game."""
+        if self._current_packet_format in (2025, 2026):
+            return f"f1{self._current_packet_format % 100:02d}"
+        return "f1_unknown"
+
+    def _available_path(self, stem: str) -> Path:
+        """Keep separate sessions started within the same second from overwriting."""
+        path = self._output_dir / f"{stem}.f1bin"
+        suffix = 1
+        while path.exists():
+            path = self._output_dir / f"{stem}_{suffix}.f1bin"
+            suffix += 1
+        return path

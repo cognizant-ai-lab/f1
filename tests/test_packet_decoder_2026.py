@@ -2,6 +2,7 @@ import struct
 import unittest
 
 from common.f1_decoder.packet_decoder import PacketDecoder
+
 from telemetry_server.telemetry_state_adapter import TelemetryStateAdapter
 
 
