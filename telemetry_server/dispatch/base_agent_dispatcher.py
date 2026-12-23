@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from telemetry_server.agent_telemetry import TELEMETRY_READER_KEY
 from telemetry_server.alerts.alert_utils import format_session_time
 from telemetry_server.alerts.alert_utils import is_copy_ack
 
@@ -37,9 +38,13 @@ class BaseAgentDispatcher:
         self.in_flight: bool = False
         self.pending: list[str] = []
         self.batch_handle: asyncio.TimerHandle | None = None
+        self.telemetry_reader_fn = None
+        self.telemetry_reports_fn = None
 
     def queue(self, alert_texts: list[str]) -> None:
         """Add alert texts to the pending list and (re)start the batch timer."""
+        if self.telemetry_reports_fn:
+            self.telemetry_reports_fn(alert_texts)
         self.pending.extend(alert_texts)
 
         if self.batch_handle is not None:
@@ -66,7 +71,7 @@ class BaseAgentDispatcher:
 
         self.in_flight = True
         try:
-            response = await asyncio.to_thread(self.agent.process_messages, batch)
+            response = await self._run_agent(batch)
             if response and not is_copy_ack(response):
                 self._on_response(response)
         except Exception as exc:
@@ -77,6 +82,53 @@ class BaseAgentDispatcher:
         # If more alerts arrived while we were busy, flush again
         if self.pending:
             await self.flush()
+
+    async def _run_agent(self, messages: list[str]) -> str | None:
+        """Provide a role-scoped telemetry reader for one agent call."""
+        agent = self.agent
+        state = getattr(agent, "conversation_state", None)
+        if not isinstance(state, dict):
+            return await asyncio.to_thread(agent.process_messages, messages)
+        context = self._tool_context()
+        if not context:
+            return await asyncio.to_thread(agent.process_messages, messages)
+        state["sly_data"] = {**(state.get("sly_data") or {}), **context}
+        try:
+            return await asyncio.to_thread(agent.process_messages, messages)
+        finally:
+            data = agent.conversation_state.get("sly_data")
+            if isinstance(data, dict):
+                for key, value in context.items():
+                    if data.get(key) is value:
+                        data.pop(key)
+                if not data:
+                    agent.conversation_state["sly_data"] = None
+
+    def _tool_context(self) -> dict:
+        """Bind this agent's telemetry reader to the current session."""
+        if self.telemetry_reader_fn is None:
+            return {}
+        return {TELEMETRY_READER_KEY: self.telemetry_reader_fn()}
+
+    async def consult(self, question: str) -> dict:
+        """Ask an available specialist and return its response."""
+        agent = self.agent
+        if agent is None:
+            return {"status": "unavailable"}
+        if self.in_flight:
+            return {"status": "busy"}
+        self.in_flight = True
+        try:
+            response = await self._run_agent([f"From Race Engineer: {question}"])
+            if agent is not self.agent:
+                return {"status": "session_changed"}
+            if not response or is_copy_ack(response):
+                return {"status": "no_report"}
+            return {"status": "ok", "report": response}
+        finally:
+            self.in_flight = False
+            if self.pending and self.batch_handle is None:
+                asyncio.get_running_loop().call_soon(lambda: asyncio.create_task(self.flush()))
 
     def _on_response(self, response: str) -> None:
         """Handle a non-copy-ack response from the agent.

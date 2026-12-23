@@ -1,0 +1,66 @@
+"""Answer wheel binding questions from an explicitly configured profile."""
+
+import logging
+import os
+import re
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+_BUTTON_NUMBER = re.compile(r"\bbutton\s*(?:number\s*)?#?\s*(\d+)\b")
+_ALIASES = {
+    "Activate / Deactivate DRS / S Mode": ("drs", "d r s", "active aero", "s mode", "straight mode"),
+    "Push to Talk": ("ptt", "push to talk", "talk to the engineer"),
+    "MFD (Multi-Functional Display)": ("mfd", "m f d", "multifunction display"),
+    "Pit Limiter": ("pit speed limiter",),
+    "Gear Up": ("shift up", "upshift"),
+    "Gear Down": ("shift down", "downshift"),
+    "Replay / Rewind": ("replay", "rewind", "flashback"),
+}
+
+
+def _words(text: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def answer_wheel_question(transcript: str) -> str | None:
+    """Look up the physical input or action requested through the wheel tool."""
+    question = transcript.lower().replace("’", "'")
+    path = os.environ.get("F1_WHEEL_BINDINGS_FILE", "").strip()
+    if not path:
+        return None
+    try:
+        reference = Path(path).read_text(encoding="utf-8")
+    except OSError as error:
+        logger.warning("Cannot read wheel bindings from %s: %s", path, error)
+        return None
+
+    words = f" {_words(question)} "
+    button = _BUTTON_NUMBER.search(question)
+    best_match = ""
+    response = None
+    for line in reference.splitlines():
+        if not line.startswith("| ") or line.count("|") != 4:
+            continue
+        control, position, bindings = (cell.strip() for cell in line.strip("|").split("|"))
+        bindings = bindings.replace("Overtake / Boost", "Overtake")
+        if control in {"Input", "---"}:
+            continue
+        if button and button.group(1) == control:
+            if bindings == "No action shown":
+                return f"Button {control} is in the {position.lower()}. The profile shows no binding for it."
+            return f"Button {control} is the {position.lower()}. The profile assigns it to {bindings}."
+
+        for action in bindings.split(", "):
+            name = action.partition(" (")[0]
+            for alias in (_words(name), *_ALIASES.get(action, ())):
+                if len(alias) > len(best_match) and f" {alias} " in words:
+                    best_match = alias
+                    if control == "Unassigned":
+                        response = f"{name} is unassigned in the wheel profile."
+                    elif control.isdecimal():
+                        response = f"{name} is button {control}, the {position.lower()}."
+                        if action == "Push to Talk":
+                            response += " Hold to speak and release to send."
+                    else:
+                        response = f"{name} uses the {control.lower()}."
+    return response

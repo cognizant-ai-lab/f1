@@ -19,7 +19,7 @@ from common.f1_decoder.packet_decoder import PacketDecoder
 class ReplaySession:
     """Replays a .f1bin capture file with the same interface as CaptureSession."""
 
-    def __init__(self, path: Path, speed: float = 1.0, max_gap: float | None = 0.5):
+    def __init__(self, path: Path, speed: float = 1.0, max_gap: float | None = 0.5, *, on_packet=None):
         """Initialize the replay session.
 
         Args:
@@ -32,6 +32,7 @@ class ReplaySession:
         self._reader = BinaryReader(path)
         self._decoder = PacketDecoder()
         self._speed = speed
+        self._on_packet = on_packet
         self._max_gap_ns = int(max_gap * 1e9) if max_gap is not None else None
         self._running = False
 
@@ -80,6 +81,7 @@ class ReplaySession:
                 # How far into replay time should we be?
                 target_replay_s = original_elapsed_s / self._speed
                 # How far into replay we actually are
+                assert replay_start is not None
                 actual_elapsed_s = asyncio.get_event_loop().time() - replay_start
                 wait = target_replay_s - actual_elapsed_s
                 if wait > 0:
@@ -102,6 +104,8 @@ class ReplaySession:
                     if decoded.get("m_carIdx", -1) != decoded.get("m_playerCarIndex", 0):
                         self.packets_captured += 1
                         continue
+                if self._on_packet is not None and not self._on_packet(packet_id, decoded):
+                    continue
                 self.state[packet_id] = decoded
                 self.packets_captured += 1
             except (KeyError, Exception):
