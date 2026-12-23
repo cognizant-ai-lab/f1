@@ -23,7 +23,7 @@ from common.f1_structs.f1_constants import TRACK_NAMES
 
 
 # Packets sent every frame (up to 60Hz) — gate these by capture Hz
-HIGH_FREQUENCY_PACKET_IDS = {0, 2, 6, 7, 13, 16}  # Motion, laps, telemetry, status and extensions
+HIGH_FREQUENCY_PACKET_IDS = {0, 2, 6, 7, 13, 16}  # Motion, LapData, Telemetry, Status, MotionEx, Car Telemetry 2
 
 # All other packet IDs are always captured (Session, Event, Participants, Setups,
 # FinalClassification, LobbyInfo, Damage, SessionHistory, TyreSets, TimeTrial, LapPositions)
