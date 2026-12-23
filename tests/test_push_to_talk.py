@@ -5,6 +5,7 @@ import base64
 import ctypes
 import json
 import sys
+from importlib import import_module
 from pathlib import Path
 from queue import Empty
 from queue import Queue
@@ -12,19 +13,23 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
 from unittest import TestCase
+from unittest.mock import AsyncMock
+from unittest.mock import MagicMock
 from unittest.mock import Mock
 from unittest.mock import patch
 
-import numpy as np
 import pytest
 
 from telemetry_server.dispatch.race_engineer_dispatcher import RaceEngineerDispatcher
 from telemetry_server.joystick_capabilities import JoystickCapabilities
 from telemetry_server.microphone_settings import MicrophoneSettings
-from telemetry_server.pcm_resampler import PcmResampler
 from telemetry_server.server.websocket_server import WebSocketServer
-from telemetry_server.voice_io import VoiceIO
+from telemetry_server.telemetry_server import TelemetryServer
 from telemetry_server.wheel_controls import WheelControls
+
+np = pytest.importorskip("numpy")
+PcmResampler = import_module("telemetry_server.pcm_resampler").PcmResampler
+VoiceIO = import_module("telemetry_server.voice_io").VoiceIO
 
 
 class TestPushToTalk(TestCase):
@@ -36,6 +41,26 @@ class TestPushToTalk(TestCase):
         self.addCleanup(self.monkeypatch.undo)
         self.tmp_path = Path(self.enterContext(TemporaryDirectory()))
 
+    def test_server_starts_voice_only_with_explicit_opt_in(self):
+        self.monkeypatch.setenv("AGENT_MANIFEST_FILE", "registries/manifest.hocon")
+        for setting, enabled in ((None, False), ("false", False), ("true", True)):
+            with self.subTest(setting=setting):
+                if setting is None:
+                    self.monkeypatch.delenv("RACE_VOICE_ENABLED", raising=False)
+                else:
+                    self.monkeypatch.setenv("RACE_VOICE_ENABLED", setting)
+                server = TelemetryServer()
+                args = SimpleNamespace(no_agents=False, replay=None, capture=False)
+                with (
+                    patch.object(server.dispatch_manager, "init_agents"),
+                    patch.object(server.websocket_server, "serve", return_value=MagicMock()),
+                    patch.object(server.telemetry_input, "udp_reader", new_callable=AsyncMock),
+                    patch("telemetry_server.voice_io.VoiceIO") as factory,
+                ):
+                    asyncio.run(server.run(args))
+                self.assertEqual(factory.call_count, int(enabled))
+                self.assertEqual(factory.return_value.start.call_count, int(enabled))
+
     def test_wheel_tool_reports_the_active_voice_controls(self):
         monkeypatch = self.monkeypatch
         tmp_path = self.tmp_path
@@ -44,7 +69,8 @@ class TestPushToTalk(TestCase):
         monkeypatch.setenv("F1_WHEEL_BINDINGS_FILE", str(profile))
         self.assertEqual(
             WheelControls.answer("How do I push-to-talk?"),
-            "When voice is enabled, hold wheel button 3 if a wheel is detected; otherwise hold Space. Release to send.",
+            f"When voice is enabled, hold wheel button {WheelControls.PTT_BUTTON} if a wheel is detected; "
+            "otherwise hold Space. Release to send.",
         )
 
     def test_start_registers_space_without_opening_a_microphone_or_session(self):
