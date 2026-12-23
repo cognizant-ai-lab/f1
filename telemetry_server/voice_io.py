@@ -10,6 +10,7 @@ import queue
 import threading
 from contextlib import ExitStack
 from typing import Any
+from typing import Callable
 
 from telemetry_server.duplex_turn import INPUT_RATE
 from telemetry_server.duplex_turn import MAX_RECORDING_SECONDS
@@ -67,7 +68,7 @@ class VoiceIO:
         self._wheel_detected = threading.Event()
         self._keyboard_blocked = threading.Event()
         self._available = False
-        self._speech_queue: queue.Queue[tuple[int, str] | None] = queue.Queue()
+        self._speech_queue: queue.Queue[tuple[int, str, Callable[[], bool] | None] | None] = queue.Queue()
         self._speech_worker: threading.Thread | None = None
         self._speech_state_lock = threading.Lock()
         self._playback_lock = threading.Lock()
@@ -106,7 +107,7 @@ class VoiceIO:
         self._voice = os.getenv("RACE_LIVE_VOICE", "marin")
 
         self._race_engineer.set_speech_callback(
-            self.speak_directive, self.speak_driver_reply,
+            self.speak_directive, self.speak_driver_reply, self.speak_directive,
         )
         self._speech_worker = threading.Thread(target=self._speech_loop, daemon=True)
         self._speech_worker.start()
@@ -372,15 +373,15 @@ class VoiceIO:
             with self._speech_state_lock:
                 self._duplex_sessions.discard(duplex)
 
-    def speak_directive(self, text: str) -> None:
+    def speak_directive(self, text: str, is_valid: Callable[[], bool] | None = None) -> None:
         """Queue ordinary radio without blocking telemetry processing."""
-        if not text:
+        if not text or (is_valid is not None and not is_valid()):
             return
         with self._speech_state_lock:
             duplex = self._duplex_turn
             if self._driver_speaking.is_set() or (duplex and duplex.owns_radio) or not self._speech_queue.empty():
                 return
-            self._speech_queue.put((self._speech_epoch, text))
+            self._speech_queue.put((self._speech_epoch, text, is_valid))
 
     def speak_driver_reply(self, text: str, turn: int) -> None:
         """Return a driver response over its Duplex session when available."""
@@ -408,18 +409,18 @@ class VoiceIO:
             item = self._speech_queue.get()
             if item is None:
                 return
-            epoch, text = item
-            self._synthesize_and_play(text, epoch)
+            epoch, text, is_valid = item
+            self._synthesize_and_play(text, epoch, is_valid)
 
-    def _synthesize_and_play(self, text: str, epoch: int) -> None:
+    def _synthesize_and_play(self, text: str, epoch: int, is_valid: Callable[[], bool] | None = None) -> None:
         """Generate and play speech for the current radio request."""
         def still_current() -> bool:
-            return epoch == self._speech_epoch
+            return epoch == self._speech_epoch and (is_valid is None or is_valid())
 
         def playback(render) -> None:
             with self._playback_lock:
                 if still_current():
-                    self._stream_pcm(epoch, render)
+                    self._stream_pcm(epoch, render, is_valid)
 
         try:
             if self._api_key and still_current() and not self._driver_speaking.is_set():
@@ -429,7 +430,7 @@ class VoiceIO:
                 )
         except Exception as exc:
             LOGGER.warning("GPT-Live radio output failed: %s", exc)
-    def _stream_pcm(self, epoch: int, render) -> None:
+    def _stream_pcm(self, epoch: int, render, is_valid: Callable[[], bool] | None = None) -> None:
         """Open a native output stream only when the current reply produces PCM."""
         pending: queue.SimpleQueue[bytes | None] = queue.SimpleQueue()
         finished = threading.Event()
@@ -441,7 +442,7 @@ class VoiceIO:
         def fill_output(outdata: Any, _frames: int, _time: Any, _status: Any) -> None:
             nonlocal chunk, position
             outdata[:] = silence
-            if epoch != self._speech_epoch:
+            if epoch != self._speech_epoch or (is_valid is not None and not is_valid()):
                 raise self._sd.CallbackAbort
             offset = 0
             while offset < len(outdata):
@@ -463,7 +464,7 @@ class VoiceIO:
 
             def enqueue(chunk_bytes: bytes) -> None:
                 nonlocal stream
-                if epoch != self._speech_epoch:
+                if epoch != self._speech_epoch or (is_valid is not None and not is_valid()):
                     return
                 pending.put(chunk_bytes)
                 if stream is None:

@@ -35,6 +35,21 @@ class TestPushToTalk:
             "otherwise hold Space. Release to send."
         )
 
+    def test_timed_cue_drops_if_it_expires_while_waiting_for_radio(self):
+        loop = asyncio.new_event_loop()
+        try:
+            voice = VoiceIO(Mock(), loop)
+            voice._api_key = "test-key"
+            still_current = Mock(return_value=True)
+            voice.speak_directive("Straight Mode ahead.", still_current)
+            still_current.return_value = False
+            voice._speech_queue.put(None)
+            with patch("telemetry_server.voice_io.DuplexTurn") as duplex:
+                voice._speech_loop()
+                duplex.assert_not_called()
+        finally:
+            loop.close()
+
     def test_start_registers_space_without_opening_a_microphone_or_session(self, monkeypatch):
         monkeypatch.setenv("OPENAI_API_KEY", "test-key")
         keyboard = Mock()

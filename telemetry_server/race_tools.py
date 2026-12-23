@@ -141,6 +141,37 @@ class RaceTools:
             (1, 2.0), (2, 0.45), (6, 0.35), (7, 0.75), (10, 2.5), (16, 0.75),
         )}
 
+    def straight_mode_eta(self) -> float | None:
+        """Estimate seconds to the player's next confirmed Straight Mode activation point."""
+        packets = self.coaching_packets()
+        session, lap, car, status, extra = (packets.get(kind, {}) for kind in (1, 2, 6, 7, 16))
+        player = car.get("m_playerCarIndex", 255)
+        if player == 255 or any(packet.get("m_playerCarIndex") != player for packet in (lap, status, extra)):
+            return None
+        lap_data = lap.get("m_lapData", [])
+        car_data = car.get("m_carTelemetryData", [])
+        extra_data = extra.get("m_carTelemetry2Data", [])
+        if not 0 <= player < min(len(lap_data), len(car_data), len(extra_data)):
+            return None
+        driving, aero = lap_data[player], extra_data[player]
+        if (not session.get("m_sessionType") or session.get("m_gamePaused") or session.get("m_isSpectating")
+                or session.get("m_safetyCarStatus") != 0 or session.get("m_weather") not in (0, 1, 2)
+                or driving.get("m_pitStatus") != 0 or driving.get("m_resultStatus") != 2
+                or driving.get("m_driverStatus") not in (1, 4) or aero.get("m_2026Regulations") != 1
+                or aero.get("m_drivingWrongWay") or aero.get("m_activeAeroMode") != 0
+                or aero.get("m_activeAeroAvailable") != 0):
+            return None
+        if self._answer_flags("") not in ("No flag reported for your car.", "Green flag."):
+            return None
+        speed = car_data[player].get("m_speed", 0) / 3.6
+        distance = aero.get("m_activeAeroActivationDistance", 0)
+        if speed < 25 or not 0 < distance < 1000:
+            return None
+        age = car.get("m_sessionTime", 0) - extra.get("m_sessionTime", float("-inf"))
+        if not -0.25 <= age <= 0.35:
+            return None
+        return distance / speed - max(0.0, age)
+
     def front_wing_rewind(self) -> bool | None:
         """Check for a destroyed wing in an active session with Flashbacks enabled."""
         session = self._packet(1)

@@ -1,6 +1,7 @@
 """Dispatch strategy questions and read live deployment data."""
 
 import asyncio
+from time import monotonic
 
 from telemetry_server.dispatch.base_agent_dispatcher import BaseAgentDispatcher
 from telemetry_server.race_tools import RACE_LOOKUP_KEY
@@ -12,12 +13,46 @@ class StrategyDispatcher(BaseAgentDispatcher):
 
     LAP_CHECK_DELAY = 18.0
     URGENT_DELAY = 0.5
+    STRAIGHT_MODE_LEAD = 5.0
+    MIN_STRAIGHT_MODE_LEAD = 2.0
 
     def __init__(self, agent, session_time_fn, race_engineer, race_tools):
         super().__init__(agent, self.LAP_CHECK_DELAY, "StrategyAgent", session_time_fn)
         self._race_engineer = race_engineer
         self._race_tools = race_tools
         self._lap_check_handles: set[asyncio.TimerHandle] = set()
+        self._straight_mode_lap: int | None = None
+        self._straight_mode_window: tuple[object, float, float] | None = None
+
+    def update_straight_mode(self, lap: int) -> None:
+        """Give one pre-zone reminder per lap when the telemetry gives enough notice."""
+        seconds = self._race_tools.straight_mode_eta()
+        now = monotonic()
+        if seconds is None or not 0 < seconds <= self.STRAIGHT_MODE_LEAD:
+            self._straight_mode_window = None
+            return
+        if lap != self._straight_mode_lap:
+            self._straight_mode_window = None
+        window = self._straight_mode_window
+        if window is not None:
+            token, crossing, _ = window
+            self._straight_mode_window = (token, min(crossing, now + seconds), now + 0.5)
+            return
+        if lap == self._straight_mode_lap or seconds < self.MIN_STRAIGHT_MODE_LEAD:
+            return
+        token = object()
+        self._straight_mode_lap = lap
+        self._straight_mode_window = (token, now + seconds, now + 0.5)
+
+        # Voice checks the same window before starting synthesis and during playback.
+        def still_ahead() -> bool:
+            current = self._straight_mode_window
+            if current is None:
+                return False
+            cue_token, crossing, fresh_until = current
+            return cue_token is token and monotonic() < min(crossing, fresh_until)
+
+        self._race_engineer.announce_strategy_cue("Straight Mode ahead.", still_ahead)
 
     def queue_lap_check(self, message: str) -> None:
         """Hold lap checks separately so urgent warnings cannot advance a reminder."""
@@ -42,6 +77,8 @@ class StrategyDispatcher(BaseAgentDispatcher):
         for handle in self._lap_check_handles:
             handle.cancel()
         self._lap_check_handles.clear()
+        self._straight_mode_lap = None
+        self._straight_mode_window = None
 
     def reset(self) -> None:
         """Discard lap checks when the session or agent network changes."""

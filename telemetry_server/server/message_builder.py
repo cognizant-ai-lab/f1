@@ -265,6 +265,8 @@ class MessageBuilder:
             self._strategy_warnings = 0
         self._strategy_session_time = session_time
         lap = data.get("m_currentLapNum")
+        if lap:
+            self._dispatch.strategy.update_straight_mode(lap)
         invalid = bool(data.get("m_currentLapInvalid", 0))
         warnings = data.get("m_cornerCuttingWarnings", 0)
         messages = []
@@ -275,7 +277,7 @@ class MessageBuilder:
         if lap and lap != self._strategy_lap:
             self._dispatch.strategy.queue_lap_check(
                 f"From Telemetry: Per-lap strategy check. Lap {lap}, "
-                f"position P{data.get('m_carPosition', '?')}. Check Straight Mode and Overtake."
+                f"position P{data.get('m_carPosition', '?')}. Check Overtake."
             )
         self._strategy_lap, self._strategy_invalid, self._strategy_warnings = lap, invalid, warnings
         if messages:

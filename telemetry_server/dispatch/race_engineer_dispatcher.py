@@ -41,15 +41,25 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
         self.race_tools = None
         self.specialist_readers_fn: Callable[[], dict] | None = None
         self._speech_callback: Callable[[str], None] | None = None
+        self._timed_speech_callback: Callable[[str, Callable[[], bool]], None] | None = None
         self._voice_reply_callback: Callable[[str, int], None] | None = None
         self._active_voice_turn: int | None = None
         self._voice_followup_turn: int | None = None
         self._voice_messages: dict[str, int] = {}
 
-    def set_speech_callback(self, speak, speak_driver_reply) -> None:
+    def set_speech_callback(self, speak, speak_driver_reply, speak_timed=None) -> None:
         """Bind nonblocking audio output callbacks."""
         self._speech_callback = speak
         self._voice_reply_callback = speak_driver_reply
+        self._timed_speech_callback = speak_timed
+
+    def announce_strategy_cue(self, text: str, still_current: Callable[[], bool]) -> None:
+        """Show a strategy cue immediately and pass its time limit to the radio."""
+        self.responses_log.append({
+            "text": f"To Fernando: {text}", "time": format_session_time(self._session_time_fn()),
+        })
+        if self._timed_speech_callback:
+            self._timed_speech_callback(text, still_current)
 
     def begin_driver_turn(self, turn: int) -> None:
         """Invalidate any prior voice turn when the driver starts speaking."""
