@@ -228,24 +228,24 @@ class TestAgentNetwork2026:
                 server.store_packet(6, {**header, "m_carTelemetryData": [{"m_speed": 216}]})
                 server.message_builder._update_strategy(server.state)
 
-            approach(1, 400)
+            approach(1, 240)
             timed_speech.assert_not_called()
             approach(1, 60)
             timed_speech.assert_not_called()
-            approach(1, 240)
+            approach(1, 180)
             cue, still_current = timed_speech.call_args.args
-            assert cue == "Straight Mode ahead."
+            assert cue == "Switch on Straight Mode in 2 seconds."
             assert still_current()
             assert manager.race_engineer.responses_log[-1].get("text") == f"To Fernando: {cue}"
             approach(1, 0, available=1)
             assert not still_current()
-            approach(1, 240)
+            approach(1, 180)
             timed_speech.assert_called_once()
             server.store_packet(7, {**header, "m_carStatusData": [{"m_vehicleFIAFlags": 3}]})
-            approach(2, 240)
+            approach(2, 180)
             timed_speech.assert_called_once()
             server.store_packet(7, {**header, "m_carStatusData": [{"m_vehicleFIAFlags": 1}]})
-            approach(2, 240)
+            approach(2, 180)
             assert timed_speech.call_count == 2
             assert not still_current()
             manager.strategy.reset()

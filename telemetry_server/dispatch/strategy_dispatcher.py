@@ -12,8 +12,9 @@ class StrategyDispatcher(BaseAgentDispatcher):
     """Forward strategy reports to the race engineer."""
 
     TRACK_LIMIT_DELAY = 0.5
-    STRAIGHT_MODE_LEAD = 5.0
+    STRAIGHT_MODE_LEAD = 3.0
     MIN_STRAIGHT_MODE_LEAD = 2.0
+    RADIO_LEAD_ADJUSTMENT = 1.0
 
     def __init__(self, agent, session_time_fn, race_engineer, race_tools):
         super().__init__(agent, self.TRACK_LIMIT_DELAY, "StrategyAgent", session_time_fn)
@@ -50,7 +51,11 @@ class StrategyDispatcher(BaseAgentDispatcher):
             cue_token, crossing, fresh_until = current
             return cue_token is token and monotonic() < min(crossing, fresh_until)
 
-        self._race_engineer.announce_strategy_cue("Straight Mode ahead.", still_ahead)
+        spoken_seconds = max(1, round(seconds - self.RADIO_LEAD_ADJUSTMENT))
+        unit = "second" if spoken_seconds == 1 else "seconds"
+        self._race_engineer.announce_strategy_cue(
+            f"Switch on Straight Mode in {spoken_seconds} {unit}.", still_ahead,
+        )
 
     def reset(self) -> None:
         """Discard strategy updates and Straight Mode cues at a session reset."""
