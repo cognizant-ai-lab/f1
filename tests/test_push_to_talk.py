@@ -13,6 +13,8 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
 from unittest import TestCase
+from unittest.mock import AsyncMock
+from unittest.mock import MagicMock
 from unittest.mock import Mock
 from unittest.mock import patch
 
@@ -22,6 +24,7 @@ from telemetry_server.dispatch.race_engineer_dispatcher import RaceEngineerDispa
 from telemetry_server.joystick_capabilities import JoystickCapabilities
 from telemetry_server.microphone_settings import MicrophoneSettings
 from telemetry_server.server.websocket_server import WebSocketServer
+from telemetry_server.telemetry_server import TelemetryServer
 from telemetry_server.wheel_controls import WheelControls
 
 np = pytest.importorskip("numpy")
@@ -37,6 +40,26 @@ class TestPushToTalk(TestCase):
         self.monkeypatch = pytest.MonkeyPatch()
         self.addCleanup(self.monkeypatch.undo)
         self.tmp_path = Path(self.enterContext(TemporaryDirectory()))
+
+    def test_server_starts_voice_only_with_explicit_opt_in(self):
+        self.monkeypatch.setenv("AGENT_MANIFEST_FILE", "registries/manifest.hocon")
+        for setting, enabled in ((None, False), ("false", False), ("true", True)):
+            with self.subTest(setting=setting):
+                if setting is None:
+                    self.monkeypatch.delenv("RACE_VOICE_ENABLED", raising=False)
+                else:
+                    self.monkeypatch.setenv("RACE_VOICE_ENABLED", setting)
+                server = TelemetryServer()
+                args = SimpleNamespace(no_agents=False, replay=None, capture=False)
+                with (
+                    patch.object(server.dispatch_manager, "init_agents"),
+                    patch.object(server.websocket_server, "serve", return_value=MagicMock()),
+                    patch.object(server.telemetry_input, "udp_reader", new_callable=AsyncMock),
+                    patch("telemetry_server.voice_io.VoiceIO") as factory,
+                ):
+                    asyncio.run(server.run(args))
+                self.assertEqual(factory.call_count, int(enabled))
+                self.assertEqual(factory.return_value.start.call_count, int(enabled))
 
     def test_wheel_tool_reports_the_active_voice_controls(self):
         monkeypatch = self.monkeypatch
