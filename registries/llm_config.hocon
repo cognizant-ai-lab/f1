@@ -48,9 +48,12 @@
         #   - https://github.com/cognizant-ai-lab/neuro-san/blob/main/neuro_san/internals/run_context/langchain/llms/default_llm_info.hocon
         #   - https://github.com/cognizant-ai-lab/neuro-san/blob/main/docs/agent_hocon_reference.md#llm_config
 
-        #"class": "openai",
-        #"model_name": "gpt-5.2",
-        "model_name": "claude-sonnet",
-
+        # Use the Responses API without the standard factory's Chat Completions n parameter.
+        "class": "langchain_openai.ChatOpenAI",
+        "model_name": "gpt-6.1-terra",
+        "use_responses_api": true,
+        "reasoning": { "effort": "low" },
+        "verbosity": "low",
+        "store": false
     }
 }

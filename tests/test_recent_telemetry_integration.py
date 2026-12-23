@@ -17,6 +17,7 @@ from langchain_core.messages import AIMessage
 from langchain_core.messages import ToolMessage
 from neuro_san.internals.run_context.langchain.llms.default_llm_factory import DefaultLlmFactory
 from neuro_san.internals.run_context.langchain.llms.langchain_llm_resources import LangChainLlmResources
+from pyhocon import ConfigFactory
 
 from telemetry_server.agent_telemetry_history import TELEMETRY_READER_KEY
 from telemetry_server.agent_telemetry_history import AgentTelemetryHistory
@@ -204,6 +205,27 @@ class TestRecentTelemetryIntegration(TestCase):
         replay = ReplaySession(writer.path, on_packet=tools.ingest)
         asyncio.run(replay.run())
         self.assertTrue(tools.live_leaderboard_report().get("standings")[0].get("isPlayer"))
+
+    def test_default_model_sends_tools_to_openai_responses(self) -> None:
+        """Check the HTTP request from the default Neuro SAN model."""
+        self.monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+        source = Path("registries/race_engineer.hocon").read_text(encoding="utf-8")
+        config = ConfigFactory.parse_string(source, basedir=".").get("llm_config").as_plain_ordered_dict()
+        factory = DefaultLlmFactory()
+        factory.load()
+        model = factory.create_llm(config).get_model()
+        tool = {"name": "recent_telemetry_tool", "parameters": {"type": "object", "properties": {}}}
+
+        with patch("openai.OpenAI.request", side_effect=RuntimeError("Offline request")) as send:
+            with self.assertRaisesRegex(RuntimeError, "Offline request"):
+                model.bind_tools([tool]).invoke("Read telemetry")
+
+        request = send.call_args.args[1]
+        self.assertEqual(request.url, "/responses")
+        payload = request.json_data
+        self.assertEqual(payload.get("model"), "gpt-6.1-terra")
+        self.assertEqual(payload.get("tools")[0].get("name"), "recent_telemetry_tool")
+        self.assertNotIn("n", payload)
 
     def test_native_agent_calls_recent_telemetry(self):
         monkeypatch = self.monkeypatch

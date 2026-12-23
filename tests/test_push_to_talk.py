@@ -266,6 +266,8 @@ class TestPushToTalk(TestCase):
             loop.close()
 
     def test_voice_turn_reaches_agent_and_speaks_reply(self):
+        self.monkeypatch.delenv("RACE_LIVE_VOICE", raising=False)
+
         class FakeLiveSocket:
             """Return transcript and speech events for a single Live session."""
 
@@ -354,6 +356,10 @@ class TestPushToTalk(TestCase):
             asyncio.run(drive())
         spoken = [item.get("content") for item in socket.messages if item.get("type") == "session.commentary.append"]
         self.assertEqual(spoken, ["Norris is behind."])
+        start = next(message for message in socket.messages if message.get("type") == "session.start")
+        session = start.get("session")
+        self.assertEqual(session.get("model"), "gpt-live-1.2")
+        self.assertEqual(session.get("audio").get("output").get("voice"), "marin")
 
     def test_new_turn_does_not_speak_an_older_reply(self):
         entered, release = Event(), Event()
