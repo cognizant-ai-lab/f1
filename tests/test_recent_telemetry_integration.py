@@ -229,6 +229,8 @@ class TestRecentTelemetryIntegration(TestCase):
         payload = request.json_data
         self.assertEqual(payload.get("model"), "gpt-6.1-terra")
         self.assertEqual(payload.get("tools")[0].get("name"), "recent_telemetry_tool")
+        self.assertEqual(payload.get("text", {}).get("verbosity"), "low")
+        self.assertNotIn("reasoning", payload)
         self.assertNotIn("n", payload)
 
     def test_native_agent_calls_recent_telemetry(self):
