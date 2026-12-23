@@ -4,6 +4,7 @@ import asyncio
 import struct
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from unittest.mock import Mock
 from unittest.mock import patch
@@ -111,18 +112,27 @@ class TestAgentNetwork2026:
         manager.set_season(2026)
         manager.strategy.agent = Mock()
         manager.strategy.queue = Mock()
+        manager.strategy.queue_lap_check = Mock()
         header = {"m_packetFormat": 2026, "m_sessionUID": 1, "m_playerCarIndex": 0, "m_sessionTime": 1.0}
         lap = {"m_currentLapNum": 1, "m_carPosition": 2, "m_currentLapInvalid": 0,
                "m_cornerCuttingWarnings": 0}
         state = {6: header, 2: {**header, "m_lapData": [lap]}}
         server.message_builder._update_strategy(state)
         server.message_builder._update_strategy(state)
-        assert manager.strategy.queue.call_count == 1
+        manager.strategy.queue.assert_not_called()
+        assert manager.strategy.queue_lap_check.call_count == 1
+        assert "Per-lap strategy check. Lap 1" in manager.strategy.queue_lap_check.call_args.args[0]
         lap.update(m_currentLapInvalid=1, m_cornerCuttingWarnings=1)
         server.message_builder._update_strategy(state)
         server.message_builder._update_strategy(state)
-        assert manager.strategy.queue.call_count == 2
+        assert manager.strategy.queue.call_count == 1
         assert any("invalid" in item for item in manager.strategy.queue.call_args.args[0])
+        lap.update(m_currentLapNum=2)
+        server.message_builder._update_strategy(state)
+        server.message_builder._update_strategy(state)
+        assert manager.strategy.queue.call_count == 2
+        assert manager.strategy.queue_lap_check.call_count == 2
+        assert "Per-lap strategy check. Lap 2" in manager.strategy.queue_lap_check.call_args.args[0]
 
     def test_routine_strategy_status_stays_in_context(self):
         server = TelemetryServer()
@@ -132,6 +142,88 @@ class TestAgentNetwork2026:
         result = server.agent_telemetry.reader_for("race_engineer")()
         assert result.get("reports")[0].get("text") == "From Strategy Engineer: Status: Lap 2, P2."
         assert not manager.race_engineer.pending
+
+    def test_strategy_lap_check_waits_18_seconds_but_track_limits_are_urgent(self):
+        async def drive():
+            dispatcher = TelemetryServer().dispatch_manager.strategy
+            loop = asyncio.get_running_loop()
+            before = loop.time()
+            dispatcher.queue_lap_check("From Telemetry: Per-lap strategy check. Lap 2.")
+            routine = next(iter(dispatcher._lap_check_handles))
+            assert before + 18 <= routine.when() <= loop.time() + 18
+            before = loop.time()
+            dispatcher.queue(["From Telemetry: Track limits warning count is 1."])
+            assert not routine.cancelled()
+            assert before + 0.5 <= dispatcher.batch_handle.when() <= loop.time() + 0.5
+            dispatcher.reset()
+            assert routine.cancelled()
+
+        asyncio.run(drive())
+
+    def test_urgent_track_limits_do_not_advance_lap_reminder(self):
+        async def drive():
+            dispatcher = TelemetryServer().dispatch_manager.strategy
+            dispatcher.LAP_CHECK_DELAY = 0.1
+            dispatcher.URGENT_DELAY = 0.001
+            dispatcher.agent = Mock()
+            urgent, reminder = asyncio.Event(), asyncio.Event()
+
+            async def respond(messages):
+                if any("Track limits" in message for message in messages):
+                    urgent.set()
+                if any("Per-lap" in message for message in messages):
+                    reminder.set()
+                return "Copy"
+
+            dispatcher._run_agent = respond
+            dispatcher.queue_lap_check("From Telemetry: Per-lap strategy check. Lap 2.")
+            dispatcher.queue(["From Telemetry: Track limits warning count is 1."])
+            await asyncio.wait_for(urgent.wait(), 1)
+            assert not reminder.is_set()
+            await asyncio.wait_for(reminder.wait(), 1)
+            dispatcher.reset()
+
+        asyncio.run(drive())
+
+    def test_flashback_cancels_the_old_lap_reminder(self):
+        async def drive():
+            server = TelemetryServer()
+            manager = server.dispatch_manager
+            manager.set_season(2026)
+            manager.strategy.agent = Mock()
+            header = {"m_packetFormat": 2026, "m_sessionUID": 1, "m_playerCarIndex": 0, "m_sessionTime": 5.0}
+            state = {6: header, 2: {**header, "m_lapData": [{"m_currentLapNum": 2}]}}
+            server.message_builder._update_strategy(state)
+            old = next(iter(manager.strategy._lap_check_handles))
+            state[6] = {**header, "m_sessionTime": 3.0}
+            state[2] = {**state[2], "m_sessionTime": 3.0, "m_lapData": [{"m_currentLapNum": 1}]}
+            server.message_builder._update_strategy(state)
+            assert old.cancelled()
+            assert len(manager.strategy._lap_check_handles) == 1
+            manager.strategy.reset()
+
+        asyncio.run(drive())
+
+    def test_lap_reminder_reaches_race_engineer_and_speech(self):
+        async def drive():
+            manager = TelemetryServer().dispatch_manager
+            received = []
+            manager.race_engineer.agent = SimpleNamespace(
+                conversation_state=None,
+                process_messages=lambda messages: (
+                    received.extend(messages) or "To Fernando: Straight Mode is available. Overtake is off."
+                ),
+            )
+            speak = Mock()
+            manager.race_engineer.set_speech_callback(speak, Mock())
+            manager.strategy._on_response("Lap reminder: Straight Mode is available. Overtake is off.")
+            manager.race_engineer.batch_handle.cancel()
+            await manager.race_engineer.flush()
+            assert received == ["From Strategy Engineer: Lap reminder: Straight Mode is available. Overtake is off."]
+            speak.assert_called_once_with("Straight Mode is available. Overtake is off.")
+            assert manager.race_engineer.responses_log[-1].get("text").startswith("To Fernando:")
+
+        asyncio.run(drive())
 
     def test_suspended_network_discards_inflight_response(self):
         manager = TelemetryServer().dispatch_manager
