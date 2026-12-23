@@ -40,6 +40,32 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
         self._specialist_dispatchers: dict[str, tuple[BaseAgentDispatcher, list[dict]]] = {}
         self.race_tools = None
         self.specialist_readers_fn: Callable[[], dict] | None = None
+        self._speech_callback: Callable[[str], None] | None = None
+        self._voice_reply_callback: Callable[[str, int], None] | None = None
+        self._active_voice_turn: int | None = None
+        self._voice_followup_turn: int | None = None
+        self._voice_messages: dict[str, int] = {}
+
+    def set_speech_callback(self, speak, speak_driver_reply) -> None:
+        """Bind nonblocking audio output callbacks."""
+        self._speech_callback = speak
+        self._voice_reply_callback = speak_driver_reply
+
+    def begin_driver_turn(self, turn: int) -> None:
+        """Invalidate any prior voice turn when the driver starts speaking."""
+        self._active_voice_turn = turn
+        self._voice_followup_turn = None
+
+    def finish_driver_turn(self, turn: int, transcript: str) -> None:
+        """Route a completed voice transcript through the existing agent network."""
+        if turn != self._active_voice_turn or not transcript.strip():
+            return
+        message = f"From Fernando: {transcript.strip()}"
+        self._voice_messages[message] = turn
+        self.queue([message], source="voice")
+        if self.batch_handle is not None:
+            self.batch_handle.cancel()
+        self.batch_handle = asyncio.get_running_loop().call_later(0, lambda: asyncio.ensure_future(self.flush()))
 
     def _tool_context(self) -> dict:
         """Connect the race engineer to live lookups."""
@@ -86,7 +112,7 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
             "To Power Unit Engineer:": (pu, pu_alerts_log),
         }
 
-    def queue(self, messages: list[str]) -> None:
+    def queue(self, messages: list[str], *, source: str | None = None) -> None:
         """Add messages to the pending list, log them, and (re)start the batch timer."""
         if self.telemetry_reports_fn:
             self.telemetry_reports_fn(messages)
@@ -94,7 +120,10 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
 
         ts = format_session_time(self._session_time_fn())
         for msg in messages:
-            self.alerts_log.append({"level": "info", "message": msg, "time": ts})
+            alert = {"level": "info", "message": msg, "time": ts}
+            if source == "voice":
+                alert["source"] = "voice"
+            self.alerts_log.append(alert)
 
         if self.batch_handle is not None:
             self.batch_handle.cancel()
@@ -122,6 +151,13 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
 
         batch = self.pending
         self.pending = []
+        voice_turns = [self._voice_messages.pop(message) for message in batch if message in self._voice_messages]
+        specialist_reply = any(message.startswith(("From Damage Engineer:", "From Tyres Engineer:",
+                                                   "From Power Unit Engineer:")) for message in batch)
+        voice_turn = max(voice_turns) if voice_turns else (self._voice_followup_turn if specialist_reply else None)
+        stale_voice = bool(voice_turns) and voice_turn != self._active_voice_turn
+        if voice_turn != self._active_voice_turn:
+            voice_turn = None
 
         self.in_flight = True
         agent = self.agent
@@ -130,10 +166,31 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
             response = await self._run_agent(batch)
             if self.agent is not agent:
                 response = None
+            if voice_turn is not None and voice_turn != self._active_voice_turn:
+                stale_voice = True
+                voice_turn = None
+            if response and is_copy_ack(response) and voice_turn is not None:
+                response = "To Fernando: Copy."
             if response and not is_copy_ack(response):
                 ts = format_session_time(self._session_time_fn())
-                for msg in self._split_response(response):
+                messages = self._split_response(response)
+                has_driver_reply = False
+                for msg in messages:
                     self.responses_log.append({"text": msg, "time": ts})
+                    for prefix in ("To Fernando:", "To Driver:"):
+                        if msg.startswith(prefix):
+                            has_driver_reply = True
+                            speech = msg[len(prefix):].strip().removeprefix("Action:").strip()
+                            if voice_turn is not None and self._voice_reply_callback:
+                                self._voice_reply_callback(speech, voice_turn)
+                                self._voice_followup_turn = None
+                            elif self._speech_callback and not stale_voice:
+                                self._speech_callback(speech)
+                            break
+                if voice_turn is not None and not has_driver_reply and any(
+                    msg.startswith(tuple(self._specialist_dispatchers)) for msg in messages
+                ):
+                    self._voice_followup_turn = voice_turn
         except Exception as exc:
             print(f"RaceEngineerAgent error: {exc}")
         finally:
@@ -221,3 +278,6 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
         super().reset()
         self.alerts_log.clear()
         self.responses_log.clear()
+        self._voice_messages.clear()
+        self._voice_followup_turn = None
+        self._active_voice_turn = None

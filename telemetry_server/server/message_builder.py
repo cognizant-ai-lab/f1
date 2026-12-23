@@ -39,6 +39,7 @@ class MessageBuilder:
         state_fn: Callable[[], dict] | None = None,
         session_histories_fn: Callable[[], dict] | None = None,
         telemetry_history=None,
+        voice_status_fn=None,
     ) -> None:
         """Initialise the message builder.
 
@@ -74,6 +75,7 @@ class MessageBuilder:
         self._strategy_invalid = False
         self._strategy_warnings = 0
         self._strategy_session_time = None
+        self._voice_status_fn = voice_status_fn
 
     def build(self) -> tuple[str, list[dict], list[dict], list[dict]]:
         """Build a JSON message from the latest merged state via the adapter.
@@ -186,6 +188,7 @@ class MessageBuilder:
             "lapDistance": lap.get("lapDistance", 0),
             "speed": aero.get("speed", 0),
             "sessionTime": session_time,
+            "voice": self._voice_status_fn() if self._voice_status_fn else {"available": False},
             "powerUnit": power_unit,
             "aero": aero,
             "session": session,

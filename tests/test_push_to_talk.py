@@ -1,0 +1,336 @@
+"""Test push-to-talk input, routing, and speech without hardware or network access."""
+
+import asyncio
+import base64
+import ctypes
+import json
+import sys
+from queue import Empty
+from queue import Queue
+from threading import Event
+from types import SimpleNamespace
+from unittest.mock import Mock
+from unittest.mock import patch
+
+import numpy as np
+
+from telemetry_server.dispatch.race_engineer_dispatcher import RaceEngineerDispatcher
+from telemetry_server.joystick_capabilities import JoystickCapabilities
+from telemetry_server.microphone_settings import MicrophoneSettings
+from telemetry_server.pcm_resampler import PcmResampler
+from telemetry_server.server.websocket_server import WebSocketServer
+from telemetry_server.voice_io import VoiceIO
+from telemetry_server.wheel_controls import WheelControls
+
+
+class TestPushToTalk:
+    """Check input selection and the driver radio turn."""
+
+    def test_wheel_tool_reports_the_active_voice_controls(self, monkeypatch, tmp_path):
+        profile = tmp_path / "wheel.md"
+        profile.write_text("| 7 | left | Push to Talk |\n", encoding="utf-8")
+        monkeypatch.setenv("F1_WHEEL_BINDINGS_FILE", str(profile))
+        assert WheelControls.answer("How do I push-to-talk?") == (
+            "When voice is enabled, hold wheel button 3 if a wheel is detected; "
+            "otherwise hold Space. Release to send."
+        )
+
+    def test_start_registers_space_without_opening_a_microphone_or_session(self, monkeypatch):
+        monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+        keyboard = Mock()
+        keyboard.hook_key.return_value = "space-hook"
+        sounddevice = Mock()
+        loop = asyncio.new_event_loop()
+        try:
+            voice = VoiceIO(Mock(), loop)
+            with patch.dict(sys.modules, {"keyboard": keyboard, "sounddevice": sounddevice}), patch(
+                "telemetry_server.voice_io.MicrophoneSettings.select", return_value=(0, 16000, 1)
+            ), patch("telemetry_server.voice_io.threading.Thread"), patch(
+                "telemetry_server.voice_io.DuplexTurn"
+            ) as turn:
+                assert voice.start()
+                keyboard.hook_key.assert_called_once_with("space", voice._on_space, suppress=False)
+                sounddevice.RawInputStream.assert_not_called()
+                turn.assert_not_called()
+                voice.stop()
+                keyboard.unhook.assert_called_once_with("space-hook")
+        finally:
+            loop.close()
+
+    def test_space_is_used_without_a_wheel_and_blocked_while_typing(self):
+        loop = asyncio.new_event_loop()
+        try:
+            voice = VoiceIO(Mock(), loop)
+            voice._on_ptt_down = Mock()
+            voice._on_ptt_up = Mock()
+            down = SimpleNamespace(event_type="down")
+            up = SimpleNamespace(event_type="up")
+            voice._on_space(down)
+            voice._on_space(up)
+            voice._on_ptt_down.assert_called_once_with(down, source="keyboard")
+            voice._on_ptt_up.assert_called_once_with(up, source="keyboard")
+            voice._on_ptt_down.reset_mock()
+            voice._wheel_detected.set()
+            voice._on_space(down)
+            voice._wheel_detected.clear()
+            voice.set_keyboard_blocked(True)
+            voice._on_space(down)
+            voice._on_ptt_down.assert_not_called()
+        finally:
+            loop.close()
+
+    def test_microphone_format_falls_back_to_supported_stereo(self, monkeypatch):
+        monkeypatch.delenv("RACE_MIC_DEVICE", raising=False)
+
+        class FakeAudio:
+            """Provide a stereo microphone without a default input."""
+
+            default = SimpleNamespace(device=(-1, 0))
+            PortAudioError = ValueError
+
+            def query_devices(self, device=None, kind=None):
+                devices = [{"name": "Speakers", "max_input_channels": 0},
+                           {"name": "Microphone", "max_input_channels": 2, "default_samplerate": 44100}]
+                return devices if device is None else devices[device]
+
+            def check_input_settings(self, *, device, channels, samplerate, dtype):
+                if (device, channels, samplerate) != (1, 2, 44100):
+                    raise ValueError("Unsupported format")
+
+        assert MicrophoneSettings.select(FakeAudio()) == (1, 44100, 2)
+
+    def test_resampler_downmixes_continuous_stereo_chunks(self):
+        frames = np.tile(np.array([1000, 3000], dtype="<i2"), 441)
+        resampler = PcmResampler(44100, 2)
+        first = resampler.convert(frames[:202].tobytes())
+        second = resampler.convert(frames[202:].tobytes())
+        result = np.frombuffer(first + second, dtype="<i2")
+        assert len(result) == 160
+        assert np.all(result == 2000)
+
+    def test_short_hold_does_not_submit_audio(self):
+        async def drive():
+            engineer = Mock()
+            voice = VoiceIO(engineer, asyncio.get_running_loop())
+            voice._api_key = "test-key"
+            voice._sd = Mock()
+            turn = Mock()
+            turn.cancelled.is_set.return_value = False
+            turn.owns_radio = False
+            with patch("telemetry_server.voice_io.DuplexTurn", return_value=turn), patch(
+                "telemetry_server.voice_io.threading.Thread"
+            ):
+                voice._on_ptt_down(None, source="keyboard")
+                voice._capture_audio(b"\x01\x00" * 100, 100, None, None)
+                voice._on_ptt_up(None, source="keyboard")
+                await asyncio.sleep(0)
+            turn.cancel.assert_called_once()
+            engineer.finish_driver_turn.assert_called_once_with(1, "")
+
+        asyncio.run(drive())
+
+    def test_only_wheel_button_three_starts_recording(self, monkeypatch):
+        monkeypatch.delenv("RACE_WHEEL_DEVICE_ID", raising=False)
+        loop = asyncio.new_event_loop()
+        try:
+            voice = VoiceIO(Mock(), loop)
+            voice._on_ptt_down = Mock()
+            voice._on_ptt_up = Mock()
+            states = iter((0, 1, 4, 4, 0))
+
+            class FakeJoystick:
+                """Expose one gamepad and one wheel to the Windows scanner."""
+
+                def joyGetNumDevs(self):
+                    return 2
+
+                def joyGetDevCapsW(self, device_id, pointer, size):
+                    caps = ctypes.cast(pointer, ctypes.POINTER(JoystickCapabilities)).contents
+                    caps.name = "Xbox Controller" if device_id == 0 else "Fanatec Racing Wheel"
+                    caps.button_count = 12
+                    return 0
+
+                def joyGetPosEx(self, device_id, pointer):
+                    assert device_id == 1
+                    state = ctypes.cast(pointer, ctypes.POINTER(ctypes.c_uint32))
+                    state[8] = next(states)
+                    return 0
+
+            def on_up(_event, *, source, submit=True):
+                if source == "wheel":
+                    voice._wheel_stop.set()
+
+            voice._on_ptt_up.side_effect = on_up
+            monkeypatch.setattr(ctypes, "windll", SimpleNamespace(winmm=FakeJoystick()), raising=False)
+            voice._poll_wheel_button()
+            voice._on_ptt_down.assert_called_once_with(None, source="wheel")
+            assert any(call.kwargs.get("source") == "wheel" for call in voice._on_ptt_up.call_args_list)
+            assert not voice._is_wheel("Xbox Controller")
+            assert voice._is_wheel("Logitech G29 Driving Force")
+            assert voice._is_wheel("Thrustmaster T300RS")
+            assert not voice._is_wheel("Thrustmaster Gamepad")
+        finally:
+            loop.close()
+
+    def test_wheel_disconnect_cancels_a_held_turn(self, monkeypatch):
+        monkeypatch.setenv("RACE_WHEEL_DEVICE_ID", "0")
+        loop = asyncio.new_event_loop()
+        try:
+            voice = VoiceIO(Mock(), loop)
+            voice._on_ptt_down = Mock()
+            voice._on_ptt_up = Mock()
+            states = iter((0, 4, None))
+
+            class FakeJoystick:
+                """Disconnect after button 3 goes down."""
+
+                def joyGetPosEx(self, device_id, pointer):
+                    state = next(states)
+                    if state is None:
+                        return 1
+                    ctypes.cast(pointer, ctypes.POINTER(ctypes.c_uint32))[8] = state
+                    return 0
+
+            def on_up(_event, *, source, submit=True):
+                if source == "wheel":
+                    voice._wheel_stop.set()
+
+            voice._on_ptt_up.side_effect = on_up
+            monkeypatch.setattr(ctypes, "windll", SimpleNamespace(winmm=FakeJoystick()), raising=False)
+            voice._poll_wheel_button()
+            voice._on_ptt_down.assert_called_once_with(None, source="wheel")
+            voice._on_ptt_up.assert_any_call(None, source="wheel", submit=False)
+            assert not voice._wheel_detected.is_set()
+        finally:
+            loop.close()
+
+    def test_voice_turn_reaches_agent_and_speaks_reply(self):
+        class FakeLiveSocket:
+            """Return transcript and speech events for a single Live session."""
+
+            def __init__(self):
+                self.events = Queue()
+                self.messages = []
+                self.transcribed = False
+
+            def send(self, raw):
+                message = json.loads(raw)
+                self.messages.append(message)
+                if message.get("type") == "session.start":
+                    self.events.put({"type": "session.started"})
+                elif message.get("type") == "session.input_audio.append":
+                    pcm = base64.b64decode(message.get("audio"))
+                    if any(pcm) and not self.transcribed:
+                        self.transcribed = True
+                        self.events.put({"type": "session.input_transcript.delta", "start_ms": 0,
+                                         "end_ms": 200, "delta": "Who is behind?"})
+                elif message.get("type") == "session.commentary.append":
+                    self.events.put({"type": "session.output_audio.delta",
+                                     "delta": base64.b64encode(b"\x00\x02" * 240).decode()})
+
+            def recv(self, timeout):
+                try:
+                    return json.dumps(self.events.get(timeout=timeout))
+                except Empty as error:
+                    raise TimeoutError from error
+
+        async def drive():
+            received = []
+            agent = SimpleNamespace(conversation_state=None, process_messages=lambda messages: (
+                received.extend(messages) or "To Fernando: Norris is behind."
+            ))
+            engineer = RaceEngineerDispatcher(agent, lambda: 20)
+            engineer.batch_delay = 0.01
+            voice = VoiceIO(engineer, asyncio.get_running_loop())
+            voice._api_key = "test-key"
+            voice._sd = Mock()
+            engineer.set_speech_callback(voice.speak_directive, voice.speak_driver_reply)
+            played = []
+
+            def output_stream(**settings):
+                stream = Mock()
+
+                def start(_stream):
+                    output = bytearray(settings.get("blocksize") * 2)
+                    settings.get("callback")(output, settings.get("blocksize"), None, None)
+                    played.append(bytes(output[:2]))
+                    settings.get("finished_callback")()
+                    return stream
+
+                stream.__enter__ = Mock(side_effect=start)
+                stream.__exit__ = Mock()
+                return stream
+
+            voice._sd.RawOutputStream.side_effect = output_stream
+            voice._on_ptt_down(None, source="keyboard")
+            voice._on_ptt_down(None, source="keyboard")
+            try:
+                assert voice._sd.RawInputStream.call_count == 1
+                voice._capture_audio(b"\x02\x01" * 6400, 6400, None, None)
+                await asyncio.sleep(0.05)
+                voice._on_ptt_up(None, source="keyboard")
+                async with asyncio.timeout(6):
+                    while not played:
+                        await asyncio.sleep(0.01)
+                assert played == [b"\x00\x02"]
+                assert received == ["From Fernando: Who is behind?"]
+                assert engineer.alerts_log[-1].get("source") == "voice"
+                assert engineer.responses_log[-1].get("text") == "To Fernando: Norris is behind."
+            finally:
+                voice.stop()
+
+        socket = FakeLiveSocket()
+        with patch("telemetry_server.duplex_turn.connect") as connect:
+            connect.return_value.__enter__.return_value = socket
+            asyncio.run(drive())
+        spoken = [item.get("content") for item in socket.messages if item.get("type") == "session.commentary.append"]
+        assert spoken == ["Norris is behind."]
+
+    def test_new_turn_does_not_speak_an_older_reply(self):
+        entered, release = Event(), Event()
+
+        def process(messages):
+            if "old" in messages[0]:
+                entered.set()
+                assert release.wait(5)
+                return "To Fernando: Old answer."
+            return "To Fernando: New answer."
+
+        async def drive():
+            engineer = RaceEngineerDispatcher(SimpleNamespace(conversation_state=None, process_messages=process),
+                                             lambda: 0)
+            speak, reply = Mock(), Mock()
+            engineer.set_speech_callback(speak, reply)
+            engineer.begin_driver_turn(1)
+            engineer.finish_driver_turn(1, "old")
+            assert await asyncio.to_thread(entered.wait, 5)
+            engineer.begin_driver_turn(2)
+            engineer.finish_driver_turn(2, "new")
+            release.set()
+            async with asyncio.timeout(5):
+                while not reply.called:
+                    await asyncio.sleep(0.01)
+            reply.assert_called_once_with("New answer.", 2)
+            speak.assert_not_called()
+
+        asyncio.run(drive())
+
+    def test_websocket_typing_blocks_space_and_releases_on_disconnect(self):
+        voice = Mock()
+        builder = Mock()
+        builder.build.return_value = ("{}", [], [], [])
+        server = WebSocketServer("localhost", 0, builder, Mock(), voice_io_fn=lambda: voice)
+
+        class Client:
+            """Send one focused-input message and disconnect."""
+
+            async def send(self, message):
+                return None
+
+            def __aiter__(self):
+                async def messages():
+                    yield json.dumps({"radioTyping": True})
+                return messages()
+
+        asyncio.run(server.handler(Client()))
+        assert [call.args[0] for call in voice.set_keyboard_blocked.call_args_list] == [True, False]

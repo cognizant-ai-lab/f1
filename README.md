@@ -195,3 +195,18 @@ The agent network supports observability via [Neuro SAN Studio](https://github.c
 - **Arize Phoenix** — AI observability and tracing
 
 For setup instructions, see the [Neuro SAN Studio Observability docs](https://github.com/cognizant-ai-lab/neuro-san-studio/blob/main/docs/plugins.md#observability).
+
+## Push-to-talk
+
+Set `OPENAI_API_KEY` in `.env` and install the Python requirements.
+Hold Space to talk when you use a keyboard or game controller.
+When the server detects a wheel on Windows, hold wheel button 3 instead.
+Release the control to send your message.
+Each hold captures up to 15 seconds and sends the audio to GPT-Live.
+The race engineer replies with an AI-generated voice.
+
+The server detects common wheel names.
+If it does not detect your wheel, set `RACE_WHEEL_DEVICE_ID` to its zero-based Windows joystick ID.
+If the default microphone is unavailable, set `RACE_MIC_DEVICE` to an input device index or name.
+Set `RACE_VOICE_ENABLED=false` to disable voice.
+The microphone records only while you hold push-to-talk.
