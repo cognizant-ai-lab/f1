@@ -19,7 +19,8 @@ class CaptureVersionFilenameTests(unittest.TestCase):
         return struct.pack("<HBBBBBQfIIBB", year, year % 100, 1, 0, 1,
                            packet_id, uid, 0.0, 0, 0, 0, 255)
 
-    def test_different_packet_formats_and_same_second_sessions(self):
+    def test_different_packet_formats_and_same_second_sessions(self) -> None:
+        """Save separate captures for each session and UDP format."""
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
             state = {1: {"m_trackId": 0, "m_sessionType": 1}}

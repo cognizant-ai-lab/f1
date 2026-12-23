@@ -1,3 +1,5 @@
+"""Tests for the F1 25 and 2026 Season Pack packet decoder."""
+
 import struct
 import unittest
 from pathlib import Path
@@ -20,12 +22,13 @@ class PacketDecoder2026Test(unittest.TestCase):
         data[27] = player_index
         return data
 
-    def setUp(self):
+    def setUp(self) -> None:
+        """Create a decoder for each test."""
         self.decoder = PacketDecoder()
 
     def test_power_unit_reports_kilowatts(self) -> None:
         """Convert the game's power values from watts to kilowatts."""
-        state = {
+        state: dict[int, dict] = {
             6: {"m_playerCarIndex": 0},
             7: {"m_carStatusData": [{"m_enginePowerICE": 602_620, "m_enginePowerMGUK": 122_460}]},
         }
@@ -35,7 +38,8 @@ class PacketDecoder2026Test(unittest.TestCase):
         self.assertEqual(power_unit.get("icePowerKW"), 602.6)
         self.assertEqual(power_unit.get("mgukPowerKW"), 122.5)
 
-    def test_official_2026_packet_sizes(self):
+    def test_official_2026_packet_sizes(self) -> None:
+        """Check that each F1 26 packet has the expected size."""
         sizes = (
             1325, 926, 1399, 45, 1470, 1233, 1448, 1445, 1134,
             1062, 1133, 1460, 231, 273, 104, 1231, 269,
@@ -43,11 +47,12 @@ class PacketDecoder2026Test(unittest.TestCase):
         for packet_id, size in enumerate(sizes):
             with self.subTest(packet_id=packet_id):
                 data = self._datagram(2026, packet_id, size, 23)
-                self.assertEqual(self.decoder.decode(data)["m_packetId"], packet_id)
+                self.assertEqual(self.decoder.decode(bytes(data))["m_packetId"], packet_id)
                 with self.assertRaises(struct.error):
-                    self.decoder.decode(data[:-1])
+                    self.decoder.decode(bytes(data[:-1]))
 
-    def test_last_car_uses_2026_offsets_and_fields(self):
+    def test_last_car_uses_2026_offsets_and_fields(self) -> None:
+        """Decode the last car slot and its 2026 telemetry fields."""
         telemetry = self._datagram(2026, 6, 1448, 23)
         telemetry[29 + 23 * 59 + 38] = 105
         status = self._datagram(2026, 7, 1445, 23)
@@ -59,7 +64,7 @@ class PacketDecoder2026Test(unittest.TestCase):
         struct.pack_into("<H", participants, 30 + 23 * 60 + 5, 486)
 
         state = {
-            packet[6]: self.decoder.decode(packet)
+            packet[6]: self.decoder.decode(bytes(packet))
             for packet in (telemetry, status, extra, participants)
         }
         adapter = TelemetryStateAdapter(state)
@@ -70,12 +75,13 @@ class PacketDecoder2026Test(unittest.TestCase):
         self.assertEqual(adapter.get_aero()["activeAeroActivationDistance"], 70)
         self.assertTrue(adapter.get_aero()["overtakeActive"])
 
-    def test_2025_uses_its_original_layout(self):
+    def test_2025_uses_its_original_layout(self) -> None:
+        """Check that F1 25 keeps its original car count and fields."""
         telemetry = self._datagram(2025, 6, 1352, 21)
         struct.pack_into("<H", telemetry, 29 + 21 * 60 + 38, 105)
         status = self._datagram(2025, 7, 1239, 21)
         status[29 + 21 * 55 + 41] = 3
-        state = {6: self.decoder.decode(telemetry), 7: self.decoder.decode(status)}
+        state = {6: self.decoder.decode(bytes(telemetry)), 7: self.decoder.decode(bytes(status))}
         power_unit = TelemetryStateAdapter(state).get_power_unit()
         self.assertEqual(len(state[6]["m_carTelemetryData"]), 22)
         self.assertEqual(power_unit["engineTemp"], 105)
@@ -92,36 +98,39 @@ class PacketDecoder2026Test(unittest.TestCase):
         state = {packet.get("m_packetId", -1): packet for packet in packets}
         self.assertEqual(TelemetryStateAdapter(state).get_power_unit().get("engineTemp"), 110)
 
-    def test_2025_packet_sizes(self):
+    def test_2025_packet_sizes(self) -> None:
+        """Check that each F1 25 packet has the expected size."""
         sizes = (1349, 753, 1285, 45, 1284, 1133, 1352, 1239,
                  1042, 954, 1041, 1460, 231, 273, 101, 1131)
         for packet_id, size in enumerate(sizes):
             with self.subTest(packet_id=packet_id):
                 data = self._datagram(2025, packet_id, size, 21)
-                result = self.decoder.decode(data)
+                result = self.decoder.decode(bytes(data))
                 self.assertEqual(result["m_packetId"], packet_id)
                 with self.assertRaises(struct.error):
-                    self.decoder.decode(data[:-1])
+                    self.decoder.decode(bytes(data[:-1]))
 
-    def test_event_unions_and_edition_specific_collision_severity(self):
+    def test_event_unions_and_edition_specific_collision_severity(self) -> None:
+        """Decode event fields and check collision severity by edition."""
         for year, player in ((2025, 21), (2026, 23)):
             with self.subTest(year=year):
                 event = self._datagram(year, 3, 45, player)
                 struct.pack_into("<4sBBB", event, 29, b"COLL", 2, player, 2)
-                collision = self.decoder.decode(event)
+                collision = self.decoder.decode(bytes(event))
                 self.assertEqual(collision["vehicle1Idx"], 2)
                 self.assertEqual(collision["vehicle2Idx"], player)
                 self.assertEqual(collision.get("severity"), 2 if year == 2026 else None)
                 struct.pack_into("<4sBBBBBBB", event, 29, b"PENA", 4, 2, player, 2, 5, 3, 0)
-                penalty = self.decoder.decode(event)
+                penalty = self.decoder.decode(bytes(event))
                 self.assertEqual((penalty["vehicleIdx"], penalty["time"], penalty["lapNum"]), (player, 5, 3))
                 struct.pack_into("<4sI", event, 29, b"BUTN", 0b100)
-                self.assertEqual(self.decoder.decode(event)["buttonStatus"], 4)
+                self.assertEqual(self.decoder.decode(bytes(event))["buttonStatus"], 4)
                 struct.pack_into("<4sIf", event, 29, b"FLBK", 100, 13.5)
-                flashback = self.decoder.decode(event)
+                flashback = self.decoder.decode(bytes(event))
                 self.assertEqual(flashback["flashbackFrameIdentifier"], 100)
                 self.assertAlmostEqual(flashback["flashbackSessionTime"], 13.5)
 
-    def test_unknown_edition_is_rejected(self):
+    def test_unknown_edition_is_rejected(self) -> None:
+        """Reject packets with an unsupported UDP format."""
         with self.assertRaises(KeyError):
-            self.decoder.decode(self._datagram(2024, 2, 1285, 0))
+            self.decoder.decode(bytes(self._datagram(2024, 2, 1285, 0)))

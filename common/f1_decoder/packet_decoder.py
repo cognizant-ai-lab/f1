@@ -90,16 +90,16 @@ class PacketDecoder:
 
         # Event packet details form a union whose layout depends on the event code.
         if packet_id == 3:
-            event_code = result.get("m_eventStringCode")
+            event_code = result.get("m_eventStringCode", "")
             event_fields = EVENT_DETAILS.get(event_code)
             if event_code == "COLL" and packet_format == 2026:
                 event_fields = EVENT_COLLISION_2026
             if event_fields:
-                parser = self._parser_cache.get(id(event_fields))
-                if parser is None:
-                    parser = StructParser(event_fields)
-                    self._parser_cache[id(event_fields)] = parser
-                result.update(parser.unpack(data, offset))
+                event_parser = self._parser_cache.get(id(event_fields))
+                if event_parser is None:
+                    event_parser = StructParser(event_fields)
+                    self._parser_cache[id(event_fields)] = event_parser
+                result.update(event_parser.unpack(data, offset))
 
         return result
 
