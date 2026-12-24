@@ -202,8 +202,12 @@ class TimingProcessor:
 
         standings = []
         leader_ms = entries[0]["bestLapMs"] if entries else 0
+        previous_ms = leader_ms
         for pos, entry in enumerate(entries, start=1):
-            gap_to_leader = entry["bestLapMs"] - leader_ms if pos > 1 else 0
+            best_lap_ms = entry.get("bestLapMs", 0)
+            gap_to_leader = best_lap_ms - leader_ms
+            gap_to_front = best_lap_ms - previous_ms
+            previous_ms = best_lap_ms
 
             standings.append({
                 "position": pos,
@@ -212,7 +216,7 @@ class TimingProcessor:
                 "teamId": entry["teamId"],
                 "teamAbbreviation": entry["teamAbbreviation"],
                 "gapToLeaderMs": gap_to_leader,
-                "gapToFrontMs": gap_to_leader,
+                "gapToFrontMs": gap_to_front,
                 "currentLap": entry["currentLap"],
                 "isPlayer": entry["isPlayer"],
                 "driverStatus": entry["driverStatus"],

@@ -149,12 +149,8 @@ class MessageBuilder:
             )
 
         if self._telemetry_history is not None and self._state_fn is not None:
-            state = self._state_fn()
-            identity_packet = state.get(1) or state.get(6)
-            if identity_packet:
-                self._telemetry_history.observe(identity_packet)
             self._telemetry_history.sample(
-                state, aero=aero, tyres=tyres, compounds=(compound, compound_visual),
+                self._state_fn(), aero=aero, tyres=tyres, compounds=(compound, compound_visual),
                 power_unit=power_unit, lap=lap, location=location,
             )
             self._update_strategy(state)

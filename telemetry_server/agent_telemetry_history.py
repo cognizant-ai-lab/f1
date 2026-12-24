@@ -23,7 +23,7 @@ _ENGINE_DAMAGE_FIELDS = ("engineDamage", "gearboxDamage", "engineICEWear", "engi
 _PLAYER_ARRAYS = {2: "m_lapData", 6: "m_carTelemetryData", 7: "m_carStatusData", 10: "m_carDamageData"}
 _ENGINEER_PREFIXES = (
     "from damage agent:", "from tyre agent:", "from power unit agent:", "from strategy engineer:",
-    "from pit telemetry:",
+    "from pit telemetry:", "pit alert ",
     "from damage engineer:", "from tyres engineer:", "from power unit engineer:",
 )
 
@@ -175,7 +175,7 @@ class AgentTelemetryHistory:
 
     def record_reports(self, role: str, messages: list[str]) -> None:
         """Keep the scoped telemetry messages, excluding driver conversation."""
-        prefixes = _ENGINEER_PREFIXES if role == "race_engineer" else ("alert ", "from telemetry:")
+        prefixes = _ENGINEER_PREFIXES if role == "race_engineer" else ("alert ", "from telemetry:", "pit alert ")
         reports = [message[:500] for message in messages if message.casefold().startswith(prefixes)]
         if reports:
             with self._lock:

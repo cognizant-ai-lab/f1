@@ -119,6 +119,38 @@ class TestRecentTelemetryIntegration(TestCase):
         dispatcher.batch_handle.cancel()
         await dispatcher.flush()
 
+    def test_history_survives_a_stale_session_packet_in_the_builder(self) -> None:
+        """Keep the live reader when car telemetry reaches the server first."""
+        for session_uid, player_index in ((2, 0), (1, 1)):
+            with self.subTest(session_uid=session_uid, player_index=player_index):
+                server = TelemetryServer()
+                header = {
+                    "m_packetFormat": 2025, "m_sessionUID": 1, "m_playerCarIndex": 0,
+                    "m_sessionTime": 10.0, "m_overallFrameIdentifier": 1,
+                }
+                server.store_packet(1, {**header, "m_sessionType": 10})
+                old_reader = server.agent_telemetry.reader_for("power_unit_engineer")
+
+                server.store_packet(6, {
+                    **header, "m_sessionUID": session_uid, "m_playerCarIndex": player_index,
+                    "m_sessionTime": 11.0, "m_overallFrameIdentifier": 2,
+                    "m_carTelemetryData": [{"m_engineTemperature": 100}] * 2,
+                })
+                reader = server.agent_telemetry.reader_for("power_unit_engineer")
+                asyncio.run(self._build(server))
+                self.assertEqual(old_reader().get("status"), "session_changed")
+                self.assertEqual(reader().get("status"), "available")
+
+    def test_history_keeps_pit_alerts_for_their_recipients(self) -> None:
+        """Store pit alerts for each recipient and exclude driver chat."""
+        history = AgentTelemetryHistory()
+        alert = "PIT ALERT Entering the pit lane"
+        for role in ("race_engineer", "damage_engineer", "tyres_engineer", "power_unit_engineer"):
+            with self.subTest(role=role):
+                history.record_reports(role, [alert, "From Driver: Can you hear me?"])
+                reports = history.reader_for(role)().get("reports", [])
+                self.assertEqual([report.get("text") for report in reports], [alert])
+
     def test_reader_lifetime(self):
         agent = Mock()
         agent.conversation_state = {"sly_data": None}
@@ -192,6 +224,63 @@ class TestRecentTelemetryIntegration(TestCase):
         self.assertIsNone(tools.lookup("wheel", "Where is button 8?"))
         monkeypatch.setenv("F1_WHEEL_BINDINGS_FILE", str(Path("registries/wheel_bindings.example.md").resolve()))
         self.assertIn("button 8", tools.lookup("aero_control", "Which button?"))
+
+    def test_controls_read_a_compact_drs_only_profile(self) -> None:
+        """Accept compact Markdown and use the legacy DRS binding."""
+        profile = self.tmp_path / "wheel.md"
+        profile.write_text("  |8|Upper left button|DRS|  \n", encoding="utf-8")
+        self.monkeypatch.setenv("F1_WHEEL_BINDINGS_FILE", str(profile))
+        tools = RaceTools()
+        header = {"m_packetFormat": 2026, "m_sessionUID": 1, "m_playerCarIndex": 0}
+        tools.ingest(16, {**header, "m_carTelemetry2Data": [{"m_2026Regulations": 0}]})
+        self.assertEqual(tools.lookup("aero_control", "Which button?"), "DRS is button 8, the upper left button.")
+
+        profile.write_text("|8|Upper left button|DRS|\n|9|Upper right button|Straight Mode|\n", encoding="utf-8")
+        tools.ingest(16, {**header, "m_carTelemetry2Data": [{"m_2026Regulations": 1}]})
+        self.assertEqual(
+            tools.lookup("aero_control", "Which button?"), "Straight Mode is button 9, the upper right button.",
+        )
+
+    def test_timed_sessions_rank_by_best_lap_and_keep_time_gaps(self) -> None:
+        """Rank cars with best laps even when the game reports no race position."""
+        for session_type in (1, 5):
+            with self.subTest(session_type=session_type):
+                tools = RaceTools()
+                header = {"m_packetFormat": 2025, "m_sessionUID": 1, "m_playerCarIndex": 0}
+                tools.ingest(1, {**header, "m_sessionType": session_type})
+                car = {"m_carPosition": 0, "m_resultStatus": 2, "m_deltaToCarInFrontMSPart": 42}
+                tools.ingest(2, {**header, "m_lapData": [car] * 3})
+                for index, time_ms in enumerate((88_000, 85_000, 86_000)):
+                    tools.ingest(11, {
+                        **header, "m_carIdx": index, "m_numLaps": 1, "m_bestLapTimeLapNum": 1,
+                        "m_lapHistoryData": [{"m_lapTimeInMS": time_ms, "m_lapValidBitFlags": 1}],
+                    })
+                rows = tools.live_leaderboard_report().get("standings", [])
+                self.assertEqual([row.get("driver") for row in rows], ["car slot 2", "car slot 3", "car slot 1"])
+                self.assertEqual([row.get("gapAheadMs") for row in rows], [0, 1_000, 2_000])
+                self.assertEqual([row.get("gapToLeaderMs") for row in rows], [0, 1_000, 3_000])
+
+    def test_fastest_lap_uses_the_reported_best_and_fastest_event(self) -> None:
+        """Skip the current partial lap and keep separate fastest-lap events."""
+        tools = RaceTools()
+        header = {"m_packetFormat": 2025, "m_sessionUID": 1, "m_playerCarIndex": 0}
+        tools.ingest(2, {**header, "m_lapData": [{"m_carPosition": 1}]})
+        tools.ingest(11, {
+            **header,
+            "m_carIdx": 0,
+            "m_numLaps": 2,
+            "m_bestLapTimeLapNum": 1,
+            "m_lapHistoryData": [
+                {"m_lapTimeInMS": 90_000, "m_lapValidBitFlags": 1},
+                {"m_lapTimeInMS": 45_000, "m_lapValidBitFlags": 1},
+            ],
+        })
+        report = tools.live_leaderboard_report()
+        self.assertEqual(report.get("fastestLap"), {"driver": "car slot 1", "lapTimeMs": 90_000})
+
+        tools.ingest(3, {**header, "m_eventStringCode": "FTLP", "vehicleIdx": 1, "lapTime": 89.0})
+        report = tools.live_leaderboard_report()
+        self.assertEqual(report.get("fastestLap"), {"driver": "car slot 2", "lapTimeMs": 89_000})
 
     def test_replay_updates_live_race_tools(self):
         tmp_path = self.tmp_path

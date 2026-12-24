@@ -9,6 +9,7 @@ from common.f1_structs.f1_constants import MAX_CARS_2025
 from common.f1_structs.f1_constants import MAX_CARS_BY_FORMAT
 from common.f1_structs.f1_constants import PENALTY_TYPE_NAMES
 
+from telemetry_server.timing_processor import RACE_SESSION_TYPES
 from telemetry_server.timing_processor import TimingProcessor
 from telemetry_server.wheel_controls import WheelControls
 
@@ -209,10 +210,15 @@ class RaceTools:
         return None
 
     def leaderboard(self) -> list[dict]:
-        """Return race order by reported position, including car slots above 21."""
+        """Use race positions or best laps according to the current session type."""
         packet = self._packet(2)
         cars = packet.get("m_lapData", [])
-        standings = self._timing.get_standings(packet.get("m_playerCarIndex", 255), {2: packet})
+        session_type = self._packet(1, max_age=None).get("m_sessionType", 0)
+        histories = self._lap_histories if session_type and session_type not in RACE_SESSION_TYPES else None
+        standings = self._timing.get_standings(
+            packet.get("m_playerCarIndex", 255), {2: packet},
+            session_type=session_type, session_histories=histories,
+        )
         positions = {car.get("m_carPosition"): index for index, car in enumerate(cars)}
         for entry in standings:
             index = entry.get("carIndex")
@@ -220,9 +226,23 @@ class RaceTools:
                 index = positions.get(entry.get("position"))
             if index is None or not 0 <= index < len(cars):
                 continue
-            entry.update(driver=self._name(index), gapAheadMs=self._gap(cars[index], "deltaToCarInFront"),
-                         gapToLeaderMs=self._gap(cars[index], "deltaToRaceLeader"))
+            entry.update(driver=self._name(index))
+            if histories:
+                entry.update(gapAheadMs=entry.get("gapToFrontMs"))
+            else:
+                entry.update(gapAheadMs=self._gap(cars[index], "deltaToCarInFront"),
+                             gapToLeaderMs=self._gap(cars[index], "deltaToRaceLeader"))
         return [entry for entry in standings if "driver" in entry]
+
+    @staticmethod
+    def _reported_best_lap(history: dict) -> dict:
+        """Select the valid best lap identified by the session history packet."""
+        best = history.get("m_bestLapTimeLapNum", 0)
+        laps = history.get("m_lapHistoryData", [])
+        if not 1 <= best <= min(history.get("m_numLaps", 0), len(laps)):
+            return {}
+        lap = laps[best - 1]
+        return lap if lap.get("m_lapValidBitFlags", 0) & 1 else {}
 
     def fastest_lap(self) -> dict | None:
         """Return the quickest valid lap reported in the current session."""
@@ -232,10 +252,10 @@ class RaceTools:
         if self._fastest_event is not None:
             candidates.append(self._fastest_event)
         for car, history in self._lap_histories.items():
-            for lap in history.get("m_lapHistoryData", [])[:history.get("m_numLaps", 0)]:
-                milliseconds = lap.get("m_lapTimeInMS", 0)
-                if milliseconds > 0 and lap.get("m_lapValidBitFlags", 0) & 1:
-                    candidates.append((milliseconds, car))
+            lap = self._reported_best_lap(history)
+            milliseconds = lap.get("m_lapTimeInMS", 0)
+            if milliseconds > 0:
+                candidates.append((milliseconds, car))
         if not candidates:
             return None
         milliseconds, car = min(candidates)
@@ -379,7 +399,10 @@ class RaceTools:
         )
 
     def _answer_aero_control(self, _question: str) -> str:
-        """Read the configured aero button."""
+        """Read the DRS or Straight Mode binding for the player's car."""
+        if self._car(16, "m_carTelemetry2Data").get("m_2026Regulations") != 1:
+            if binding := WheelControls.answer("drs"):
+                return binding
         return WheelControls.answer("straight mode") or "The aero button mapping is unavailable."
 
     def _answer_aero_change(self, _question: str) -> str:
@@ -443,12 +466,7 @@ class RaceTools:
         key = "m_lastLapTimeInMS"
         label = "Last lap"
         if "best" in question or "fastest" in question:
-            history = self._packet(11, max_age=None)
-            best = history.get("m_bestLapTimeLapNum", 0)
-            laps = history.get("m_lapHistoryData", [])
-            lap = laps[best - 1] if 1 <= best <= min(history.get("m_numLaps", 0), len(laps)) else {}
-            if not lap.get("m_lapValidBitFlags", 0) & 1:
-                lap = {}
+            lap = self._reported_best_lap(self._packet(11, max_age=None))
             key, label = "m_lapTimeInMS", "Your best valid lap"
         elif "current" in question or "what lap" in question:
             if "time" not in question and lap.get("m_currentLapNum"):
