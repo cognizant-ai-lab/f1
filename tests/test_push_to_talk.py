@@ -5,6 +5,7 @@ import base64
 import ctypes
 import json
 import sys
+from contextlib import nullcontext
 from importlib import import_module
 from pathlib import Path
 from queue import Empty
@@ -21,6 +22,8 @@ from unittest.mock import patch
 import pytest
 
 from telemetry_server.dispatch.race_engineer_dispatcher import RaceEngineerDispatcher
+from telemetry_server.duplex_turn import MAX_RECORDING_SECONDS
+from telemetry_server.duplex_turn import DuplexTurn
 from telemetry_server.joystick_capabilities import JoystickCapabilities
 from telemetry_server.microphone_settings import MicrophoneSettings
 from telemetry_server.server.websocket_server import WebSocketServer
@@ -171,6 +174,60 @@ class TestPushToTalk(TestCase):
             engineer.finish_driver_turn.assert_called_once_with(1, "")
 
         asyncio.run(drive())
+
+    def test_focus_change_closes_an_input_that_is_still_starting(self) -> None:
+        """Cancel input safely during either stream creation or start."""
+        for during_open in (True, False):
+            with self.subTest(during_open=during_open):
+                with asyncio.Runner() as runner:
+                    voice = VoiceIO(Mock(), runner.get_loop())
+                    voice._api_key = "test-key"
+                    voice._sd = Mock()
+                    stream = Mock()
+                    voice._sd.RawInputStream.return_value = stream
+                    if during_open:
+                        voice._sd.RawInputStream.side_effect = (
+                            lambda **kwargs: voice.set_keyboard_blocked(True) or stream
+                        )
+                    else:
+                        stream.start.side_effect = lambda: voice.set_keyboard_blocked(True)
+                    with patch("telemetry_server.voice_io.threading.Thread") as worker:
+                        voice._on_ptt_down(None, source="keyboard")
+                    self.assertEqual(stream.start.call_count, int(not during_open))
+                    stream.close.assert_called_once_with()
+                    worker.assert_not_called()
+                    self.assertFalse(voice.status().get("recording"))
+                    self.assertIsNone(voice._stream)
+
+    def test_long_hold_keeps_its_transcript_until_release(self) -> None:
+        """A transcript received before the deadline still sends on release."""
+        asyncio.run(self._long_hold_keeps_transcript())
+
+    async def _long_hold_keeps_transcript(self) -> None:
+        turn = DuplexTurn()
+        deliver = Mock()
+        waiting = Event()
+        release = turn.released.wait
+        events = [
+            {"type": "session.started"},
+            {"type": "session.input_transcript.delta", "start_ms": 0, "end_ms": 200, "delta": "Who is behind?"},
+        ]
+        with (
+            patch.object(turn, "_open_session", return_value=nullcontext(Mock())),
+            patch.object(turn, "_receive", side_effect=events),
+            patch.object(turn, "_wait_for_reply", return_value=None),
+            patch.object(turn.released, "wait", side_effect=lambda: waiting.set() or release(5)),
+            patch("telemetry_server.duplex_turn.monotonic", side_effect=[0.0] * 6 + [MAX_RECORDING_SECONDS + 5]),
+        ):
+            task = asyncio.create_task(asyncio.to_thread(turn.run, "test-key", "test-model", "marin",
+                                                         deliver, Mock(), Mock(), delivery=""))
+            try:
+                self.assertTrue(await asyncio.to_thread(waiting.wait, 5))
+                deliver.assert_not_called()
+            finally:
+                turn.release()
+                await asyncio.wait_for(task, 5)
+        deliver.assert_called_once_with("Who is behind?")
 
     def test_only_wheel_button_three_starts_recording(self):
         monkeypatch = self.monkeypatch
@@ -374,6 +431,101 @@ class TestPushToTalk(TestCase):
             speak.assert_not_called()
 
         asyncio.run(drive())
+
+    def test_specialist_calls_continue_only_their_original_driver_turn(self) -> None:
+        """Drop a delayed specialist reply and combine the current turn's results."""
+        asyncio.run(self._specialist_calls_continue_original_turn())
+
+    async def _specialist_calls_continue_original_turn(self) -> None:
+        manager = TelemetryServer().dispatch_manager
+        engineer = manager.race_engineer
+        voice_reply, ordinary_radio = Mock(), Mock()
+        engineer.set_speech_callback(ordinary_radio, voice_reply)
+        engineer.reinit(Mock())
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        # Delay the first damage call until the new driver turn is awaiting two specialist calls.
+        async def damage_answer(messages: list[str]) -> str:
+            if not messages[0].startswith("ALERT"):
+                started.set()
+                await release.wait()
+                return "The old wing is damaged."
+            return "Copy"
+
+        engineer._run_agent = AsyncMock(side_effect=[
+            "To Damage Engineer: Check the wing.",
+            "To Tyres Engineer: Check the tyres.\nTo Power Unit Engineer: Check the battery.",
+            "To Driver: Tyres are fine.\nTo Fernando: Battery is good.",
+        ])
+        manager.damage.reinit(Mock())
+        manager.damage._run_agent = AsyncMock(side_effect=damage_answer)
+        manager.tyres.reinit(Mock())
+        manager.tyres._run_agent = AsyncMock(return_value="Tyres are fine.")
+        manager.pu.reinit(Mock())
+        manager.pu._run_agent = AsyncMock(return_value="Battery is good.")
+
+        engineer.begin_driver_turn(1)
+        engineer.finish_driver_turn(1, "Check the wing.")
+        await self._flush_pending(engineer)
+        manager.damage.batch_handle.cancel()
+        damage = asyncio.create_task(manager.damage.flush())
+        try:
+            await asyncio.wait_for(started.wait(), 1)
+            engineer.begin_driver_turn(2)
+            engineer.finish_driver_turn(2, "Check the tyres and battery.")
+            await self._flush_pending(engineer)
+            manager.damage.queue(["ALERT WARNING Brake temperature"])
+        finally:
+            release.set()
+            await asyncio.wait_for(damage, 1)
+        manager.damage._run_agent.assert_awaited_with(["ALERT WARNING Brake temperature"])
+        voice_reply.assert_not_called()
+        ordinary_radio.assert_not_called()
+
+        await self._flush_pending(manager.pu)
+        self.assertFalse(engineer._has_pending())
+        await self._flush_pending(manager.tyres)
+        await self._flush_pending(engineer)
+        engineer._run_agent.assert_awaited_with([
+            "From Tyres Engineer: Tyres are fine.",
+            "From Power Unit Engineer: Battery is good.",
+        ])
+        voice_reply.assert_called_once_with("Tyres are fine. Battery is good.", 2)
+        ordinary_radio.assert_not_called()
+
+    def test_driver_lines_after_a_specialist_block_are_spoken_together(self) -> None:
+        """Keep driver instructions out of specialist requests."""
+        asyncio.run(self._driver_lines_after_specialist())
+
+    async def _driver_lines_after_specialist(self) -> None:
+        manager = TelemetryServer().dispatch_manager
+        engineer = manager.race_engineer
+        engineer.reinit(Mock())
+        reply = Mock()
+        engineer.set_speech_callback(Mock(), reply)
+        engineer._run_agent = AsyncMock(return_value=(
+            "To Damage Engineer: Check the wing.\nTo Driver: Box this lap.\nTo Fernando: Stay right."
+        ))
+        manager.damage.reinit(Mock())
+        manager.damage._run_agent = AsyncMock(return_value="Copy")
+        engineer.begin_driver_turn(1)
+        engineer.finish_driver_turn(1, "What's the plan?")
+        await self._flush_pending(engineer)
+        self.assertEqual(
+            [entry.get("text") for entry in engineer.responses_log],
+            ["To Damage Engineer: Check the wing.", "To Driver: Box this lap.", "To Fernando: Stay right."],
+        )
+        reply.assert_called_once_with("Box this lap. Stay right.", 1)
+        await self._flush_pending(manager.damage)
+        manager.damage._run_agent.assert_awaited_once_with(["From Race Engineer: Check the wing."])
+
+    @staticmethod
+    async def _flush_pending(dispatcher) -> None:
+        """Run the scheduled batch immediately."""
+        if dispatcher.batch_handle is not None:
+            dispatcher.batch_handle.cancel()
+        await dispatcher.flush()
 
     def test_websocket_typing_blocks_space_and_releases_on_disconnect(self):
         voice = Mock()

@@ -9,6 +9,7 @@ import os
 import queue
 import threading
 from contextlib import ExitStack
+from functools import partial
 from typing import Any
 
 from websockets.exceptions import WebSocketException
@@ -130,6 +131,8 @@ class VoiceIO:
         """Remove hooks and stop any active capture."""
         self._wheel_stop.set()
         self._available = False
+        with self._lock:
+            self._api_key = None
         self._race_engineer.set_speech_callback(None, None)
         if self._wheel_worker is not None:
             self._wheel_worker.join(timeout=2)
@@ -243,59 +246,87 @@ class VoiceIO:
 
     def _on_ptt_down(self, _event: Any, *, source: str = "wheel") -> None:
         """Start microphone capture for the active input source."""
-        if not self._api_key:
-            return
         with self._lock:
-            if self._recording:
+            if not self._api_key or self._recording:
+                return
+            if source == "keyboard" and (self._wheel_detected.is_set() or self._keyboard_blocked.is_set()):
                 return
             self._recording = True
             self._ptt_source = source
             self._audio_bytes = 0
             self._resampler = PcmResampler(self._mic_rate, self._mic_channels, self.SAMPLE_RATE)
 
-        with self._speech_state_lock:
-            self._cancel_duplex_sessions()
-            self._speech_epoch += 1
-            duplex = self._duplex_turn = DuplexTurn()
-            self._duplex_sessions.add(duplex)
-            self._driver_turn += 1
-            turn = self._driver_turn
-            self._driver_speaking.set()
-            epoch = self._speech_epoch
-            self._clear_pending_speech()
+            # Publish the turn before a release or focus change can take the input lock.
+            with self._speech_state_lock:
+                self._cancel_duplex_sessions()
+                self._speech_epoch += 1
+                duplex = self._duplex_turn = DuplexTurn()
+                self._duplex_sessions.add(duplex)
+                self._driver_turn += 1
+                turn = self._driver_turn
+                self._driver_speaking.set()
+                epoch = self._speech_epoch
+                self._clear_pending_speech()
         self._loop.call_soon_threadsafe(self._begin_driver_turn, turn)
 
         try:
-            self._stream = self._sd.RawInputStream(
-                device=self._mic_device,
-                samplerate=self._mic_rate,
-                channels=self._mic_channels,
-                dtype="int16",
-                callback=self._capture_audio,
-            )
-            self._stream.start()
-            self._microphone_failed = False
-            self._status_message = ""
+            ready = self._open_input(duplex)
+            if not ready and (not duplex.released.is_set() or duplex.cancelled.is_set()):
+                with self._speech_state_lock:
+                    self._duplex_sessions.discard(duplex)
+                return
             threading.Thread(target=self._run_duplex, args=(duplex, turn, epoch),
                              name="race-duplex", daemon=True).start()
             LOGGER.info("Recording...")
         except (self._audio_error, OSError, RuntimeError, ValueError):
-            self._microphone_failed = True
-            self._status_message = "Microphone unavailable"
             duplex.cancel()
             with self._speech_state_lock:
                 self._duplex_sessions.discard(duplex)
-            if self._stream is not None:
-                try:
-                    self._stream.close()
-                except (OSError, RuntimeError, ValueError) as close_error:
-                    LOGGER.warning("Close the microphone stream failed: %s", close_error)
-                self._stream = None
+            stream = None
             with self._lock:
-                self._recording = False
-                self._ptt_source = None
+                if self._duplex_turn is duplex and self._recording:
+                    self._microphone_failed = True
+                    self._status_message = "Microphone unavailable"
+                    self._recording = False
+                    self._ptt_source = None
+                    stream, self._stream = self._stream, None
+            if stream is not None:
+                self._close_input(stream)
             self._loop.call_soon_threadsafe(self._finish_driver_turn, turn, "")
             LOGGER.exception("Microphone capture failed")
+
+    def _open_input(self, duplex: DuplexTurn) -> bool:
+        """Transfer the stream to the hold only if startup still belongs to it."""
+        stream = self._sd.RawInputStream(
+            device=self._mic_device,
+            samplerate=self._mic_rate,
+            channels=self._mic_channels,
+            dtype="int16",
+            callback=partial(self._capture_audio, owner=duplex),
+        )
+        try:
+            with self._lock:
+                if not self._recording or self._duplex_turn is not duplex:
+                    return False
+            # PortAudio can invoke the capture callback while starting.
+            stream.start()
+            with self._lock:
+                if not self._recording or self._duplex_turn is not duplex:
+                    return False
+                self._stream, stream = stream, None
+                self._microphone_failed = False
+                self._status_message = ""
+                return True
+        finally:
+            if stream is not None:
+                self._close_input(stream)
+
+    def _close_input(self, stream: Any) -> None:
+        """Close the input stream even if stopping it failed."""
+        try:
+            stream.close()
+        except (self._audio_error, OSError, RuntimeError, ValueError, KeyError) as exc:
+            LOGGER.warning("Close the microphone stream failed: %s", exc)
 
     def _begin_driver_turn(self, turn: int) -> None:
         """Pause the engineer's commentary on its event loop."""
@@ -310,19 +341,26 @@ class VoiceIO:
             self._driver_speaking.clear()
         self._race_engineer.finish_driver_turn(turn, transcript)
 
-    def _capture_audio(self, in_data: bytes, _frames: int, _time_info: Any, status: Any) -> None:
-        # Queue only microphone samples captured during the current hold.
+    def _capture_audio(
+        self, in_data: bytes, _frames: int, _time_info: Any, status: Any, *, owner: DuplexTurn | None = None,
+    ) -> None:
+        """Queue only microphone samples belonging to the current hold."""
         if status:
             LOGGER.warning("Audio input status: %s", status)
         with self._lock:
             duplex = self._duplex_turn
-            if not self._recording or duplex is None or duplex.cancelled.is_set():
+            if (not self._recording or duplex is None or duplex.cancelled.is_set()
+                    or (owner is not None and owner is not duplex)):
                 return
             remaining = MAX_RECORDING_SECONDS * self.SAMPLE_RATE * 2 - self._audio_bytes
-            pcm = self._resampler.convert(bytes(in_data))[:remaining] if self._resampler else b""
+            if not remaining or self._resampler is None:
+                return
+            pcm = self._resampler.convert(bytes(in_data))[:remaining]
             if pcm:
                 self._audio_bytes += len(pcm)
                 duplex.feed(pcm)
+                if len(pcm) == remaining:
+                    duplex.finish_capture()
 
     def _on_ptt_up(self, _event: Any, *, source: str | None = "wheel", submit: bool = True) -> None:
         """Stop capture and complete the current Live input turn."""
@@ -335,25 +373,24 @@ class VoiceIO:
             audio_bytes = self._audio_bytes
             duplex = self._duplex_turn
             stream, self._stream = self._stream, None
+            submitted = submit and audio_bytes >= self.SAMPLE_RATE * 2 // 4
+            if duplex is not None:
+                if submitted:
+                    duplex.release()
+                else:
+                    duplex.cancel()
 
         if stream is not None:
             try:
                 stream.stop()
-                stream.close()
-            except (OSError, RuntimeError, ValueError, KeyError) as exc:
-                LOGGER.warning("Close the microphone stream failed: %s", exc)
+            except (self._audio_error, OSError, RuntimeError, ValueError, KeyError) as exc:
+                LOGGER.warning("Stop the microphone stream failed: %s", exc)
+            self._close_input(stream)
 
-        if duplex is None:
-            return
-        if not submit:
-            duplex.cancel()
+        if duplex is not None and not submitted:
+            if submit:
+                LOGGER.info("Recording too short; ignored.")
             self._loop.call_soon_threadsafe(self._finish_driver_turn, turn, "")
-        elif audio_bytes < self.SAMPLE_RATE * 2 // 4:
-            duplex.cancel()
-            LOGGER.info("Recording too short; ignored.")
-            self._loop.call_soon_threadsafe(self._finish_driver_turn, turn, "")
-        else:
-            duplex.release()
 
     def _run_duplex(self, duplex: DuplexTurn, turn: int, epoch: int) -> None:
         """Run the Live network session and native playback off the simulator loop."""
