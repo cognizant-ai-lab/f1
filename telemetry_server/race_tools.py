@@ -149,7 +149,7 @@ class RaceTools:
         )}
 
     def straight_mode_approach(self) -> tuple[float, float, float] | None:
-        """Return time to the Straight Mode zone, its lap position, and the track length."""
+        """Return time to the zone, its distance from race start, and the track length."""
         packets = self.coaching_packets()
         session, lap, car, status, extra = (packets.get(kind, {}) for kind in (1, 2, 6, 7, 16))
         player = car.get("m_playerCarIndex", 255)
@@ -174,12 +174,14 @@ class RaceTools:
         distance = aero.get("m_activeAeroActivationDistance", 0)
         length = session.get("m_trackLength", 0)
         lap_distance = driving.get("m_lapDistance", -1)
-        if speed < 25 or not 0 < distance < 1000 or not 0 <= lap_distance < length:
+        lap_number = driving.get("m_currentLapNum", 0)
+        if not lap_number or speed < 25 or not 0 < distance < 1000 or not 0 <= lap_distance < length:
             return None
         age = car.get("m_sessionTime", 0) - extra.get("m_sessionTime", float("-inf"))
         if not -0.25 <= age <= 0.35:
             return None
-        return distance / speed - max(0.0, age), (lap_distance + distance) % length, length
+        target = (lap_number - 1) * length + lap_distance + distance
+        return distance / speed - max(0.0, age), target, length
 
     def _max_cars(self) -> int:
         """Use the decoder limit for the current packet format."""

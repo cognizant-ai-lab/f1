@@ -34,15 +34,15 @@ class StrategyDispatcher(BaseAgentDispatcher):
 
     def update_straight_mode(self, lap: int) -> None:
         """Give one reminder per approaching Straight Mode zone when there is enough notice."""
-        if lap != self._straight_mode_lap:
-            self._straight_mode_lap = lap
-            self._announced_zones.clear()
-            self._straight_mode_window = None
         approach = self._race_tools.straight_mode_approach()
         if approach is None:
             self._straight_mode_window = None
             return
         seconds, target, length = approach
+        if lap != self._straight_mode_lap:
+            self._straight_mode_lap = lap
+            cutoff = (lap - 1) * length - self.ZONE_MATCH_DISTANCE
+            self._announced_zones = [zone for zone in self._announced_zones if zone >= cutoff]
         if not 0 < seconds <= self.STRAIGHT_MODE_LEAD:
             self._straight_mode_window = None
             return
@@ -50,12 +50,12 @@ class StrategyDispatcher(BaseAgentDispatcher):
         window = self._straight_mode_window
         if window is not None:
             token, crossing, _, previous_target = window
-            if self._same_zone(previous_target, target, length):
+            if self._same_zone(previous_target, target):
                 self._straight_mode_window = (token, min(crossing, now + seconds), now + 0.5, previous_target)
                 return
             self._straight_mode_window = None
         if (seconds < self.MIN_STRAIGHT_MODE_LEAD
-                or any(self._same_zone(previous, target, length) for previous in self._announced_zones)):
+                or any(self._same_zone(previous, target) for previous in self._announced_zones)):
             return
         token = object()
         self._announced_zones.append(target)
@@ -76,10 +76,9 @@ class StrategyDispatcher(BaseAgentDispatcher):
         )
 
     @classmethod
-    def _same_zone(cls, first: float, second: float, length: float) -> bool:
-        """Match a zone across small position changes and the lap boundary."""
-        distance = abs(first - second)
-        return min(distance, length - distance) < cls.ZONE_MATCH_DISTANCE
+    def _same_zone(cls, first: float, second: float) -> bool:
+        """Match the same activation across small position changes."""
+        return abs(first - second) < cls.ZONE_MATCH_DISTANCE
 
     def reset(self) -> None:
         """Discard strategy updates and Straight Mode cues at a session reset."""

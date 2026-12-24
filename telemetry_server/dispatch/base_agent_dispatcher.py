@@ -37,6 +37,7 @@ class BaseAgentDispatcher:
         self.response: str | None = None
         self.response_time: str | None = None
         self.in_flight: bool = False
+        self._reset_generation = 0
         self.pending: list[str] = []
         self.batch_handle: asyncio.TimerHandle | None = None
         self.telemetry_reader_fn: Callable[[], Callable[..., dict]] | None = None
@@ -51,11 +52,16 @@ class BaseAgentDispatcher:
         if self.batch_handle is not None:
             self.batch_handle.cancel()
 
-        loop = asyncio.get_running_loop()
-        self.batch_handle = loop.call_later(
-            self.batch_delay,
-            lambda: asyncio.ensure_future(self.flush()),
-        )
+        self._schedule_flush(self.batch_delay)
+
+    def _schedule_flush(self, delay: float) -> None:
+        """Schedule a batch on the telemetry event loop."""
+        self.batch_handle = asyncio.get_running_loop().call_later(delay, lambda: asyncio.ensure_future(self.flush()))
+
+    def resume_pending(self) -> None:
+        """Dispatch alerts that accumulated before the agent was ready."""
+        if self.agent is not None and self.pending and self.batch_handle is None:
+            self._schedule_flush(0)
 
     async def flush(self) -> None:
         """Drain the pending list and send the batch to the agent."""
@@ -72,9 +78,10 @@ class BaseAgentDispatcher:
 
         self.in_flight = True
         agent = self.agent
+        generation = self._reset_generation
         try:
             response = await self._run_agent(batch)
-            if self.agent is agent and response and not is_copy_ack(response):
+            if self.agent is agent and generation == self._reset_generation and response and not is_copy_ack(response):
                 self._on_response(response)
         except Exception as exc:
             print(f"{self.name} error: {exc}")
@@ -122,7 +129,8 @@ class BaseAgentDispatcher:
         self.response_time = format_session_time(self._session_time_fn())
 
     def reset(self) -> None:
-        """Clear all dispatcher state (e.g. on session change)."""
+        """Clear queued work and invalidate any response still in flight."""
+        self._reset_generation += 1
         self.response = None
         self.response_time = None
         self.pending = []

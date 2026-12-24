@@ -20,8 +20,9 @@ The 2026 UDP format reports the player's car regulations in packet 16.
 The server selects the F1 25 network for a legacy car and the F1 26 network for a 2026 car.
 The F1 26 network adds a Strategy Engineer and uses shared telemetry tools with a reader for each specialist.
 The Strategy Engineer handles Overtake and lap strategy. Telemetry triggers Straight Mode cues before each zone.
-The server waits for a valid regulation flag before it starts either network for a new 2026-format session.
-The agents remain suspended until the first valid flag arrives.
+The server waits for a session packet that matches the current car before it starts an agent network.
+With 2026 telemetry, it also waits for a valid regulation flag. Each packet can arrive first.
+Alerts for the current car wait in the dispatch queues until the network starts.
 If a received flag is invalid, the agents are suspended again.
 
 The 2025 UDP format does not provide that regulation flag.

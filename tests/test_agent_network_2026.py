@@ -124,7 +124,53 @@ class TestAgentNetwork2026(TestCase):
         server.dispatch_manager.reinit_agents = Mock()
         server.store_packet(16, PacketDecoder().decode(wire))
         asyncio.run(server.sync_agent_network())
+        server.dispatch_manager.reinit_agents.assert_not_called()
+        server.store_packet(1, {"m_packetFormat": 2026, "m_sessionUID": 42, "m_playerCarIndex": 23})
+        asyncio.run(server.sync_agent_network())
         self.assertEqual(server.dispatch_manager.season, expected)
+        server.dispatch_manager.reinit_agents.assert_called_once()
+
+    def test_startup_waits_for_current_session_and_delivers_queued_damage(self) -> None:
+        """Keep the current alert even when its timer fires before the network starts."""
+        asyncio.run(self._startup_delivers_queued_damage())
+
+    async def _startup_delivers_queued_damage(self) -> None:
+        for packet_format in (2025, 2026):
+            with self.subTest(packet_format=packet_format):
+                server = TelemetryServer()
+                manager = server.dispatch_manager
+                dispatcher = manager.damage
+                agent = Mock()
+                agent.conversation_state = None
+                dispatched = asyncio.Event()
+                dispatcher._run_agent = AsyncMock(side_effect=lambda messages: dispatched.set() or "Copy")
+                manager.reinit_agents = Mock(side_effect=lambda context: dispatcher.reinit(agent))
+                header = {"m_packetFormat": packet_format, "m_sessionUID": 2, "m_playerCarIndex": 0}
+                server.store_packet(1, {**header, "m_sessionUID": 1, "m_trackId": 0, "m_totalLaps": 5})
+                dispatcher.queue(["ALERT WARNING Old car damage"])
+                if packet_format == 2026:
+                    server.store_packet(16, {**header, "m_carTelemetry2Data": [{"m_2026Regulations": 1}]})
+                else:
+                    server.store_packet(6, header)
+                await server.sync_agent_network()
+                manager.reinit_agents.assert_not_called()
+                self.assertFalse(dispatcher.pending)
+
+                alert = "ALERT CRITICAL Front wing damage"
+                dispatcher.queue([alert])
+                dispatcher.batch_handle.cancel()
+                await dispatcher.flush()
+                self.assertEqual(dispatcher.pending, [alert])
+
+                server.store_packet(1, {**header, "m_sessionType": 10, "m_trackId": 0, "m_totalLaps": 12})
+                await server.sync_agent_network()
+                manager.reinit_agents.assert_called_once()
+                context = manager.reinit_agents.call_args.args[0]
+                self.assertIn("- Total laps: 12", context)
+                self.assertEqual(manager.season, packet_format)
+                await asyncio.wait_for(dispatched.wait(), 1)
+                dispatcher._run_agent.assert_awaited_once_with([alert])
+                self.assertFalse(dispatcher.pending)
 
     def test_2026_strategy_receives_new_lap_and_track_limit_events(self):
         server = TelemetryServer()
@@ -206,6 +252,43 @@ class TestAgentNetwork2026(TestCase):
             manager.strategy.reset()
 
         asyncio.run(drive())
+
+    def test_flashback_discards_an_inflight_strategy_reply(self) -> None:
+        """Prevent a response from the abandoned lap reaching the race engineer."""
+        asyncio.run(self._flashback_discards_inflight_reply())
+
+    async def _flashback_discards_inflight_reply(self) -> None:
+        server = TelemetryServer()
+        manager = server.dispatch_manager
+        manager.set_season(2026)
+        manager.strategy.agent = Mock()
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        # Hold the original agent call open until after the flashback.
+        async def respond(messages: list[str]) -> str:
+            if any("Lap 2" in message for message in messages):
+                started.set()
+                await release.wait()
+                return "Lap reminder: Overtake is off."
+            return "Copy"
+
+        manager.strategy._run_agent = AsyncMock(side_effect=respond)
+        header = {"m_packetFormat": 2026, "m_sessionUID": 1, "m_playerCarIndex": 0, "m_sessionTime": 5.0}
+        server.message_builder._update_strategy({6: header, 2: {**header, "m_lapData": [{"m_currentLapNum": 2}]}})
+        manager.strategy.batch_handle.cancel()
+        flight = asyncio.create_task(manager.strategy.flush())
+        try:
+            await asyncio.wait_for(started.wait(), 1)
+            rewind = {**header, "m_sessionTime": 3.0}
+            server.message_builder._update_strategy({6: rewind, 2: {**rewind, "m_lapData": [{"m_currentLapNum": 1}]}})
+            manager.strategy.batch_handle.cancel()
+        finally:
+            release.set()
+            await asyncio.wait_for(flight, 1)
+        self.assertEqual(manager.strategy._run_agent.await_count, 2)
+        self.assertFalse(manager.race_engineer.pending)
+        self.assertIsNone(manager.strategy.response)
 
     def test_lap_reminder_reaches_race_engineer_and_speech(self):
         async def drive():
@@ -305,6 +388,21 @@ class TestAgentNetwork2026(TestCase):
                 clock.return_value = 60.0
                 approach(2, call_distance)
                 self.assertEqual(timed_speech.call_count, 4)
+
+                # The next activation is 150 metres into lap 3.
+                clock.return_value = 115.0
+                approach(2, call_distance, position=4970.0)
+                _, across_line = timed_speech.call_args.args
+                self.assertEqual(timed_speech.call_count, 5)
+                clock.return_value = 115.8
+                approach(3, 130, position=20.0)
+                self.assertTrue(across_line())
+                self.assertEqual(timed_speech.call_count, 5)
+
+                approach(3, 0, position=20.0, available=1)
+                self.assertFalse(across_line())
+                approach(3, 130, position=20.0)
+                self.assertEqual(timed_speech.call_count, 5)
             manager.strategy.reset()
 
         asyncio.run(drive())

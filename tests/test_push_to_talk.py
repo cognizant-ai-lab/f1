@@ -52,12 +52,13 @@ class TestPushToTalk(TestCase):
                 server = TelemetryServer()
                 args = SimpleNamespace(no_agents=False, replay=None, capture=False)
                 with (
-                    patch.object(server.dispatch_manager, "init_agents"),
+                    patch.object(server.dispatch_manager, "init_agents") as init_agents,
                     patch.object(server.websocket_server, "serve", return_value=MagicMock()),
                     patch.object(server.telemetry_input, "udp_reader", new_callable=AsyncMock),
                     patch("telemetry_server.voice_io.VoiceIO") as factory,
                 ):
                     asyncio.run(server.run(args))
+                init_agents.assert_not_called()
                 self.assertEqual(factory.call_count, int(enabled))
                 self.assertEqual(factory.return_value.start.call_count, int(enabled))
 

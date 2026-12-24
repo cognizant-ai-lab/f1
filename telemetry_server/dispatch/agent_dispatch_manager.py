@@ -110,11 +110,17 @@ class AgentDispatchManager:
             "damage_engineer", "tyres_engineer", "power_unit_engineer", "strategy_engineer",
         )}
 
-    def suspend_agents(self) -> None:
-        """Discard queued work while the current car's rules are unknown."""
+    def suspend_agents(self, *, keep_pending: bool = False) -> None:
+        """Stop dispatch while the server selects a network for the current car."""
         for dispatcher in (self.damage, self.tyres, self.pu, self.strategy, self.race_engineer):
-            dispatcher.reset()
+            if not keep_pending:
+                dispatcher.reset()
             dispatcher.reinit(None)
+
+    def resume_pending(self) -> None:
+        """Dispatch alerts for the initialized agent network."""
+        for _, _, dispatcher in self._agent_defs():
+            dispatcher.resume_pending()
 
     def dispatch_alerts(
         self,
