@@ -16,11 +16,13 @@ export function RaceEngineerPanel({ report, driverMessages, className }: RaceEng
   const merged: ReportEntry[] = [
     ...driverMessages,
     ...report.alerts
-      .filter((a) => !a.message.startsWith("From Fernando:"))
-      .map((a) => ({ text: a.message, time: a.time, source: "alert" as const })),
+      .filter((a) => !a.message.startsWith("From Fernando:") || a.source === "voice")
+      .map((a) => a.source === "voice"
+        ? { text: a.message.replace(/^From Fernando:\s*/, ""), time: a.time, source: "driver" as const }
+        : { text: a.message, time: a.time, source: "alert" as const }),
     ...report.responses.map((r) => ({
       ...r,
-      source: r.text.startsWith("To Fernando:") ? "radio" as const : "engineer" as const,
+      source: /^(To Fernando:|To Driver:)/.test(r.text) ? "radio" as const : "engineer" as const,
     })),
   ].sort((a, b) => a.time.localeCompare(b.time));
 

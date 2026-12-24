@@ -29,9 +29,7 @@
     },
 
     # LLM config
-    "llm_config": {
-        "model_name": "gpt-5.4-mini",
-    }
+    include "registries/llm_config.hocon"
 
    "instructions_prefix": """
 You are part of a team of assistants in a Formula 1 racing team.

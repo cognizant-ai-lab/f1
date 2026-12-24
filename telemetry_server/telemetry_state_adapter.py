@@ -12,8 +12,6 @@ from common.f1_structs.f1_constants import DRIVER_ABBREVIATIONS
 from common.f1_structs.f1_constants import TEAM_ABBREVIATIONS
 from common.f1_structs.f1_constants import VISUAL_TYRE_COMPOUND
 
-NUM_CARS = 22
-
 # Wheel array order in all f1_structs arrays: 0=RL, 1=RR, 2=FL, 3=FR
 WHEEL_INDICES = {"rl": 0, "rr": 1, "fl": 2, "fr": 3}
 WHEEL_NAMES = ("rl", "rr", "fl", "fr")
@@ -34,7 +32,7 @@ TRACK_NAMES_SHORT: dict[int, str] = {
     16: "BRAZILIAN GP", 17: "AUSTRIAN GP", 19: "MEXICAN GP",
     20: "AZERBAIJAN GP", 26: "DUTCH GP",
     27: "EMILIA ROMAGNA GP", 29: "SAUDI ARABIAN GP", 30: "MIAMI GP",
-    31: "LAS VEGAS GP", 32: "QATAR GP",
+    31: "LAS VEGAS GP", 32: "QATAR GP", 42: "MADRID GP",
 }
 
 WEATHER_LABELS: dict[int, str] = {
@@ -223,7 +221,7 @@ class TelemetryStateAdapter:
 
         brake_temps = t.get("m_brakesTemperature", [0] * 4)
 
-        return {
+        aero = {
             "speed": t.get("m_speed", 0),
             "drs": bool(t.get("m_drs", 0)),
             "drsAllowed": bool(s.get("m_drsAllowed", 0)),
@@ -246,6 +244,24 @@ class TelemetryStateAdapter:
             "brakeTempRL": brake_temps[0],
             "brakeTempRR": brake_temps[1],
         }
+        extra = self._player_car(16, "m_carTelemetry2Data")
+        extra_header = self._state.get(16, {})
+        telemetry_header = self._state.get(6, {})
+        # Discard old Active Aero and Overtake data after a session or regulation change.
+        if (
+            extra.get("m_2026Regulations")
+            and telemetry_header.get("m_packetFormat") == 2026
+            and extra_header.get("m_sessionUID") == telemetry_header.get("m_sessionUID")
+        ):
+            aero.update(
+                activeAeroMode="STRAIGHT" if extra.get("m_activeAeroMode", 0) else "CORNER",
+                activeAeroAvailable=bool(extra.get("m_activeAeroAvailable", 0)),
+                activeAeroActivationDistance=extra.get("m_activeAeroActivationDistance", 0),
+                overtakeAvailable=bool(extra.get("m_overtakeAvailable", 0)),
+                overtakeActive=bool(extra.get("m_overtakeActive", 0)),
+                overtakeActivationDistance=extra.get("m_overtakeActivationDistance", 0),
+            )
+        return aero
 
     # -- Session --------------------------------------------------------------
 

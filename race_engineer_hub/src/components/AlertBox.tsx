@@ -6,6 +6,7 @@ export interface Alert {
   level: "info" | "warning" | "critical" | "pit";
   message: string;
   time: string;
+  source?: "voice";
 }
 
 const icons = {

@@ -3,16 +3,24 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
+from struct import error as StructError
 from typing import TYPE_CHECKING
 
 from common.f1_capture.capture_session import CaptureSession
 from common.f1_capture.replay_session import ReplaySession
 from common.f1_capture.udp_listener import UdpListener
+from common.f1_decoder.packet_decode_warning import PacketDecodeWarning
 from common.f1_decoder.packet_decoder import PacketDecoder
+
+LOGGER = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from telemetry_server.telemetry_server import TelemetryServer
+
+
+logger = logging.getLogger(__name__)
 
 
 class TelemetryInput:
@@ -34,10 +42,11 @@ class TelemetryInput:
         self._prev_session_uid: int = 0
 
     async def udp_reader(self, capture: bool) -> None:
-        """Read F1 25 UDP packets and update shared state, broadcasting on each telemetry frame (packet 6)."""
+        """Read F1 UDP packets and update shared state, broadcasting on each telemetry frame (packet 6)."""
         server = self._server
         listener = UdpListener(port=self.UDP_PORT)
         decoder = PacketDecoder()
+        decode_warning = PacketDecodeWarning(logger)
 
         capture_session = None
         if capture:
@@ -50,9 +59,14 @@ class TelemetryInput:
         try:
             while True:
                 datagram = await listener.queue.get()
-                header = decoder.decode_header(datagram)
-                packet_id = header["m_packetId"]
-                server.store_packet(packet_id, decoder.decode(datagram))
+                try:
+                    decoded = decoder.decode(datagram)
+                except (KeyError, StructError) as error:
+                    decode_warning.report(datagram, error)
+                    continue
+
+                packet_id = decoded.get("m_packetId", -1)
+                server.store_packet(packet_id, decoded)
 
                 if capture_session:
                     capture_session.process(datagram, decode=False)
@@ -66,11 +80,10 @@ class TelemetryInput:
                     server.session_histories = {}
                     server.track_location.set_track(server.adapter.get_track_id())
                     context = server.adapter.get_session_context()
-                    if server.agents_enabled:
-                        print(f"New session detected \u2014 re-initializing agents\n{context}")
-                        await asyncio.to_thread(server.dispatch_manager.reinit_agents, context)
-                    else:
-                        print(f"New session detected\n{context}")
+                    LOGGER.info("New session detected\n%s", context)
+
+                if server.agents_enabled and isinstance(server.agent_season.identity, tuple):
+                    await server.sync_agent_network()
 
                 # Trigger on Car Telemetry (packet 6)
                 if packet_id == 6:
@@ -88,12 +101,12 @@ class TelemetryInput:
 
         path = Path(filepath)
         if not path.exists():
-            print(f"ERROR: file not found: {filepath}")
+            LOGGER.error("Replay file not found: %s", filepath)
             return
 
-        print(f"Replaying {filepath} ({speed}x) ...")
+        LOGGER.info("Replaying %s (%sx)", filepath, speed)
 
-        session = ReplaySession(path, speed=speed, max_gap=max_gap)
+        session = ReplaySession(path, speed=speed, max_gap=max_gap, on_packet=server.observe_packet)
         # Share the replay's state dict with the adapter
         server.state = session.state
         server.adapter = server._create_adapter(server.state)
@@ -109,13 +122,6 @@ class TelemetryInput:
                 prev_count = session.packets_received
                 server.session_time = server.adapter.session_time
 
-                # Accumulate per-car session histories from replay state
-                pkt11 = server.state.get(11)
-                if pkt11:
-                    car_idx = pkt11.get("m_carIdx", -1)
-                    if 0 <= car_idx < 22:
-                        server.session_histories[car_idx] = pkt11
-
                 # Detect new session
                 uid = server.adapter.session_uid
                 if uid and uid != self._prev_session_uid:
@@ -123,11 +129,15 @@ class TelemetryInput:
                     server.session_histories = {}
                     server.track_location.set_track(server.adapter.get_track_id())
                     context = server.adapter.get_session_context()
-                    if server.agents_enabled:
-                        print(f"New session detected in replay \u2014 re-initializing agents\n{context}")
-                        await asyncio.to_thread(server.dispatch_manager.reinit_agents, context)
-                    else:
-                        print(f"New session detected in replay\n{context}")
+                    LOGGER.info("New session detected in replay\n%s", context)
+
+                if server.agents_enabled:
+                    await server.sync_agent_network()
+
+                # Store histories only after resetting the state for a new session.
+                history = server.state.get(11)
+                if history and history.get("m_sessionUID") == uid:
+                    server.store_packet(11, history)
 
                 msg, new_aero, new_tyre, new_pu = server.message_builder.build()
                 await server.websocket_server.broadcast(msg)
@@ -136,4 +146,4 @@ class TelemetryInput:
             session.stop()
             await replay_task
 
-        print(f"Replay complete \u2014 {session.packets_received} packets sent.")
+        LOGGER.info("Replay complete. Sent %s packets.", session.packets_received)

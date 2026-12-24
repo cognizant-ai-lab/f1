@@ -13,6 +13,7 @@ metadata {
 
 # Load the shared LLM configuration from a single source of truth.
 include "registries/llm_config.hocon",
+include "registries/telemetry_tools.hocon",
 
 tools = [
     {
@@ -71,7 +72,19 @@ Rules:
  - When new information arrives from one engineer, consider whether it explains issues reported by another.
    For example, damage reported by the Damage Engineer may explain tyre degradation the Tyres Engineer is seeing.
    Share relevant cross-domain context with the appropriate engineer so they can refine their assessments.
+
+Use these tools to check current information before answering:
+ - `recent_telemetry_tool` checks recent lap, position, penalty and specialist reports. Its default window is 10 seconds.
+ - `live_leaderboard` checks the current game order, driver names, gaps and fastest reported valid lap.
+ - `race_info` checks nearby cars, flags, incidents, penalties, laps, pit status and keyboard or wheel bindings.
+ - `deployment_info` checks DRS and Overtake status, controls and flags.
+ - If a tool reports unavailable data or a missing wheel profile, say the information is unavailable.
+ - Do not infer that DRS or Overtake is available from a gap or button mapping alone.
 """
-        tools = []
-    }
+        tools = ["recent_telemetry_tool", "live_leaderboard", "race_info", "deployment_info"]
+    },
+    ${recent_telemetry_tool},
+    ${live_leaderboard_tool},
+    ${race_info_tool},
+    ${deployment_info_tool}
 ]
