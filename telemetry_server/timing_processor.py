@@ -202,12 +202,9 @@ class TimingProcessor:
 
         standings = []
         leader_ms = entries[0]["bestLapMs"] if entries else 0
-        previous_ms = leader_ms
         for pos, entry in enumerate(entries, start=1):
-            best_lap_ms = entry.get("bestLapMs", 0)
-            gap_to_leader = best_lap_ms - leader_ms
-            gap_to_front = best_lap_ms - previous_ms
-            previous_ms = best_lap_ms
+            gap_to_leader = entry["bestLapMs"] - leader_ms if pos > 1 else 0
+            gap_to_front = entry.get("bestLapMs", 0) - entries[pos - 2].get("bestLapMs", 0) if pos > 1 else 0
 
             standings.append({
                 "position": pos,
