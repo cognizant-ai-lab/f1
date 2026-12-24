@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any
+from typing import Callable
 
 from telemetry_server.alerts.alert_utils import format_session_time
 from telemetry_server.alerts.alert_utils import is_copy_ack
 from telemetry_server.dispatch.base_agent_dispatcher import BaseAgentDispatcher
+from telemetry_server.race_tools import LIVE_LEADERBOARD_KEY
+from telemetry_server.race_tools import RACE_LOOKUP_KEY
+from telemetry_server.race_tools import RaceTools
 
 
 class RaceEngineerDispatcher(BaseAgentDispatcher):
@@ -33,6 +37,26 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
         self.responses_log: list[dict] = []
         # Set after construction via set_specialist_dispatchers()
         self._specialist_dispatchers: dict[str, tuple[BaseAgentDispatcher, list[dict]]] = {}
+        self.race_tools: RaceTools | None = None
+
+    def _tool_context(self) -> dict:
+        """Connect the race engineer to live lookups."""
+        context = super()._tool_context()
+        loop = asyncio.get_running_loop()
+
+        if (race_tools := self.race_tools) is not None:
+            # Run synchronous lookups on the telemetry loop while the agent runs in its worker thread.
+            async def read(fn: Callable[..., dict], *args: Any) -> dict:
+                return fn(*args)
+
+            context[LIVE_LEADERBOARD_KEY] = lambda: asyncio.run_coroutine_threadsafe(
+                read(race_tools.live_leaderboard_report), loop,
+            )
+            context[RACE_LOOKUP_KEY] = lambda topic, question: asyncio.run_coroutine_threadsafe(
+                read(race_tools.telemetry_report, topic, question,
+                     RaceTools.RACE_INFO_TOPICS | RaceTools.STRATEGY_TOPICS), loop,
+            )
+        return context
 
     def set_specialist_dispatchers(
         self,
@@ -61,6 +85,8 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
 
     def queue(self, messages: list[str]) -> None:
         """Add messages to the pending list, log them, and (re)start the batch timer."""
+        if self.telemetry_reports_fn:
+            self.telemetry_reports_fn(messages)
         self.pending.extend(messages)
 
         ts = format_session_time(self._session_time_fn())
@@ -92,7 +118,7 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
         self.in_flight = True
         response = None
         try:
-            response = await asyncio.to_thread(self.agent.process_messages, batch)
+            response = await self._run_agent(batch)
             if response and not is_copy_ack(response):
                 ts = format_session_time(self._session_time_fn())
                 for msg in self._split_response(response):

@@ -19,11 +19,13 @@ from common.f1_structs.f1_constants import MAX_CARS_2025
 from common.f1_structs.f1_constants import MAX_CARS_BY_FORMAT
 from dotenv import load_dotenv
 
+from telemetry_server.agent_telemetry_history import AgentTelemetryHistory
 from telemetry_server.alerts.aero_alert_processor import AeroAlertProcessor
 from telemetry_server.alerts.pit_alert_processor import PitAlertProcessor
 from telemetry_server.alerts.pu_alert_processor import PuAlertProcessor
 from telemetry_server.alerts.tyre_alert_processor import TyreAlertProcessor
 from telemetry_server.dispatch.agent_dispatch_manager import AgentDispatchManager
+from telemetry_server.race_tools import RaceTools
 from telemetry_server.server.message_builder import MessageBuilder
 from telemetry_server.server.telemetry_input import TelemetryInput
 from telemetry_server.server.websocket_server import WebSocketServer
@@ -51,6 +53,8 @@ class TelemetryServer:
 
         # Timing processor
         self.timing_processor = TimingProcessor()
+        self.race_tools = RaceTools(timing=self.timing_processor)
+        self.agent_telemetry = AgentTelemetryHistory()
 
         # Track location provider (for enriching alerts with corner/sector info)
         self.track_location = TrackLocationProvider()
@@ -69,6 +73,8 @@ class TelemetryServer:
                 "tyre": self.tyre_processor.alerts_log,
                 "pu": self.pu_processor.alerts_log,
             },
+            telemetry_history=self.agent_telemetry,
+            race_tools=self.race_tools,
         )
 
         # Message builder
@@ -85,6 +91,7 @@ class TelemetryServer:
             timing_processor=self.timing_processor,
             state_fn=lambda: self.state,
             session_histories_fn=lambda: self.session_histories,
+            telemetry_history=self.agent_telemetry,
         )
 
         # WebSocket server
@@ -105,6 +112,8 @@ class TelemetryServer:
             packet_id: The F1 packet ID.
             decoded: The decoded packet dict.
         """
+        if not self.observe_packet(packet_id, decoded):
+            return
         if packet_id == 12:
             car_idx = decoded.get("m_carIdx", -1)
             player_idx = decoded.get("m_playerCarIndex", 0)
@@ -116,6 +125,14 @@ class TelemetryServer:
             max_cars = MAX_CARS_BY_FORMAT.get(decoded.get("m_packetFormat", 2025), MAX_CARS_2025)
             if 0 <= car_idx < max_cars:
                 self.session_histories[car_idx] = decoded
+
+    def observe_packet(self, packet_id: int, decoded: dict) -> bool:
+        """Update the live lookup and history session identity."""
+        if not self.race_tools.ingest(packet_id, decoded):
+            return False
+        if packet_id in (1, 6):
+            self.agent_telemetry.observe(decoded)
+        return True
 
     @staticmethod
     def _create_adapter(state: dict[int, dict]) -> TelemetryStateAdapter:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 from typing import Callable
 
@@ -22,7 +23,8 @@ class AgentDispatchManager:
     alert dispatch to the appropriate specialist, and bulk reset.
     """
 
-    def __init__(self, session_time_fn: Callable[[], float], alert_logs: dict[str, list[dict]]) -> None:
+    def __init__(self, session_time_fn: Callable[[], float], alert_logs: dict[str, list[dict]],
+                 telemetry_history=None, race_tools=None) -> None:
         """Initialise the dispatch manager.
 
         Args:
@@ -34,11 +36,19 @@ class AgentDispatchManager:
 
         # Create race engineer first (no deps on specialists)
         self.race_engineer = RaceEngineerDispatcher(agent=None, session_time_fn=session_time_fn)
+        self.race_engineer.race_tools = race_tools
 
         # Create specialist dispatchers, each referencing the race engineer
         self.damage = DamageDispatcher(agent=None, session_time_fn=session_time_fn, race_engineer=self.race_engineer)
         self.tyres = TyresDispatcher(agent=None, session_time_fn=session_time_fn, race_engineer=self.race_engineer)
         self.pu = PuDispatcher(agent=None, session_time_fn=session_time_fn, race_engineer=self.race_engineer)
+        if telemetry_history is not None:
+            for _, agent_class, dispatcher in self._agent_defs():
+                role = getattr(agent_class, "AGENT_NETWORK_NAME")
+                dispatcher.telemetry_reader_fn = partial(telemetry_history.reader_for, role)
+                dispatcher.telemetry_reports_fn = partial(
+                    telemetry_history.record_reports, role,
+                )
 
         # Wire race engineer back to specialists for follow-up routing
         self.race_engineer.set_specialist_dispatchers(

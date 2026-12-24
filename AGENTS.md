@@ -58,7 +58,9 @@ Python commands require the venv activated and `PYTHONPATH` set to the repo root
 
 Three main systems communicate at runtime:
 
-1. **Neuro SAN agent network** (`registries/`, `run.py`) — HOCON-defined multi-agent orchestration. Agents are declared in `registries/*.hocon` and registered in `registries/manifest.hocon`. LLM config in `registries/llm_config.hocon` (default: OpenAI gpt-5.2, requires `OPENAI_API_KEY` in `.env`).
+1. **Neuro SAN agent network** (`registries/`, `run.py`) uses HOCON for multi-agent orchestration.
+   The manifest in `registries/manifest.hocon` registers the agent networks.
+   The agent networks use GPT-6.1 Terra from `registries/llm_config.hocon`. Set `OPENAI_API_KEY` in `.env`.
 
 2. **Telemetry server** (`telemetry_server/`) — Async Python WebSocket bridge organised into subpackages:
    - `telemetry_server.py` — `TelemetryServer` composition root + `main()` entry point
@@ -155,3 +157,4 @@ Live capture and replay use the `.f1bin` format through `common.f1_capture`.
 
 - `OPENAI_API_KEY` — required for LLM calls
 - `AGENT_MANIFEST_FILE` — defaults to `registries/manifest.hocon`
+- `F1_WHEEL_BINDINGS_FILE` — optional wheel profile. See [Registry tools](docs/registry_tools.md).

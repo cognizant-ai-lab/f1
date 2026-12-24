@@ -105,7 +105,7 @@ class TelemetryInput:
 
         print(f"Replaying {filepath} ({speed}x) ...")
 
-        session = ReplaySession(path, speed=speed, max_gap=max_gap)
+        session = ReplaySession(path, speed=speed, max_gap=max_gap, on_packet=server.observe_packet)
         # Share the replay's state dict with the adapter
         server.state = session.state
         server.adapter = server._create_adapter(server.state)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from telemetry_server.agent_telemetry_history import TELEMETRY_READER_KEY
 from telemetry_server.alerts.alert_utils import format_session_time
 from telemetry_server.alerts.alert_utils import is_copy_ack
 
@@ -37,9 +38,13 @@ class BaseAgentDispatcher:
         self.in_flight: bool = False
         self.pending: list[str] = []
         self.batch_handle: asyncio.TimerHandle | None = None
+        self.telemetry_reader_fn = None
+        self.telemetry_reports_fn = None
 
     def queue(self, alert_texts: list[str]) -> None:
         """Add alert texts to the pending list and (re)start the batch timer."""
+        if self.telemetry_reports_fn:
+            self.telemetry_reports_fn(alert_texts)
         self.pending.extend(alert_texts)
 
         if self.batch_handle is not None:
@@ -66,7 +71,7 @@ class BaseAgentDispatcher:
 
         self.in_flight = True
         try:
-            response = await asyncio.to_thread(self.agent.process_messages, batch)
+            response = await self._run_agent(batch)
             if response and not is_copy_ack(response):
                 self._on_response(response)
         except Exception as exc:
@@ -77,6 +82,31 @@ class BaseAgentDispatcher:
         # If more alerts arrived while we were busy, flush again
         if self.pending:
             await self.flush()
+
+    async def _run_agent(self, messages: list[str]) -> str | None:
+        """Provide a role-scoped telemetry reader for one agent call."""
+        agent = self.agent
+        state = getattr(agent, "conversation_state", None)
+        context = self._tool_context() if isinstance(state, dict) else {}
+        if context and isinstance(state, dict):
+            state.update(sly_data={**(state.get("sly_data") or {}), **context})
+        try:
+            return await asyncio.to_thread(agent.process_messages, messages)
+        finally:
+            updated_state = getattr(agent, "conversation_state", None)
+            data = updated_state.get("sly_data") if context and isinstance(updated_state, dict) else None
+            if context and isinstance(data, dict):
+                for key, value in context.items():
+                    if data.get(key) is value:
+                        data.pop(key)
+                if not data and isinstance(updated_state, dict):
+                    updated_state.update(sly_data=None)
+
+    def _tool_context(self) -> dict:
+        """Bind this agent's telemetry reader to the current session."""
+        if self.telemetry_reader_fn is None:
+            return {}
+        return {TELEMETRY_READER_KEY: self.telemetry_reader_fn()}
 
     def _on_response(self, response: str) -> None:
         """Handle a non-copy-ack response from the agent.

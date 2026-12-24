@@ -38,6 +38,7 @@ class MessageBuilder:
         timing_processor: TimingProcessor | None = None,
         state_fn: Callable[[], dict] | None = None,
         session_histories_fn: Callable[[], dict] | None = None,
+        telemetry_history=None,
     ) -> None:
         """Initialise the message builder.
 
@@ -67,6 +68,7 @@ class MessageBuilder:
         self._timing = timing_processor
         self._state_fn = state_fn
         self._session_histories_fn = session_histories_fn
+        self._telemetry_history = telemetry_history
 
     def build(self) -> tuple[str, list[dict], list[dict], list[dict]]:
         """Build a JSON message from the latest merged state via the adapter.
@@ -137,6 +139,13 @@ class MessageBuilder:
                 sector_boundaries.get("sector3Start", 0),
                 current_lap=lap.get("currentLap", 0),
                 pit_status=pit_status.get("pitStatus", 0),
+            )
+
+        if self._telemetry_history is not None and self._state_fn is not None:
+            state = self._state_fn()
+            self._telemetry_history.sample(
+                state, aero=aero, tyres=tyres, compounds=(compound, compound_visual),
+                power_unit=power_unit, lap=lap, location=location,
             )
 
         # Enrich alert messages with location (mutates shared dicts in alerts_log)
