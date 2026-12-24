@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 from typing import Any
 from typing import Callable
 
@@ -13,6 +14,8 @@ from telemetry_server.race_tools import LIVE_LEADERBOARD_KEY
 from telemetry_server.race_tools import RACE_LOOKUP_KEY
 from telemetry_server.race_tools import RaceTools
 from telemetry_server.role_telemetry_tool import ROLE_READERS_KEY
+
+_DRIVER_PREFIXES = ("To Fernando:", "To Driver:")
 
 
 class RaceEngineerDispatcher(BaseAgentDispatcher):
@@ -44,8 +47,7 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
         self._timed_speech_callback: Callable[[str, Callable[[], bool]], None] | None = None
         self._voice_reply_callback: Callable[[str, int], None] | None = None
         self._active_voice_turn: int | None = None
-        self._voice_followup_turn: int | None = None
-        self._voice_messages: dict[str, int] = {}
+        self._voice_pending: list[str] = []
 
     def set_speech_callback(
         self, speak: Callable[[str], None] | None, speak_driver_reply: Callable[[str, int], None] | None,
@@ -67,15 +69,14 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
     def begin_driver_turn(self, turn: int) -> None:
         """Invalidate any prior voice turn when the driver starts speaking."""
         self._active_voice_turn = turn
-        self._voice_followup_turn = None
+        self._voice_pending.clear()
 
     def finish_driver_turn(self, turn: int, transcript: str) -> None:
         """Route a completed voice transcript through the existing agent network."""
         if turn != self._active_voice_turn or not transcript.strip():
             return
         message = f"From Fernando: {transcript.strip()}"
-        self._voice_messages[message] = turn
-        self.queue([message], source="voice")
+        self.queue([message], source="voice", voice_turn=turn)
         if self.batch_handle is not None:
             self.batch_handle.cancel()
         self.batch_handle = asyncio.get_running_loop().call_later(0, lambda: asyncio.ensure_future(self.flush()))
@@ -126,11 +127,14 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
             "To Power Unit Engineer:": (pu, pu_alerts_log),
         }
 
-    def queue(self, messages: list[str], *, source: str | None = None) -> None:
-        """Add messages to the pending list, log them, and (re)start the batch timer."""
+    def queue(self, messages: list[str], *, source: str | None = None, voice_turn: int | None = None) -> None:
+        """Log and queue messages for either the current driver turn or ordinary radio."""
+        if voice_turn is not None and not self._is_current_turn(voice_turn):
+            return
         if self.telemetry_reports_fn:
             self.telemetry_reports_fn(messages)
-        self.pending.extend(messages)
+        pending = self.pending if voice_turn is None else self._voice_pending
+        pending.extend(messages)
 
         ts = format_session_time(self._session_time_fn())
         for msg in messages:
@@ -154,110 +158,96 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
             self.telemetry_reports_fn(messages)
 
     async def flush(self) -> None:
-        """Drain the pending list and send the batch to the RaceEngineerAgent."""
+        """Dispatch driver turns apart from ordinary telemetry batches."""
         self.batch_handle = None
-
-        if self.agent is None or not self.pending:
+        if self.agent is None or self.in_flight or not self._has_pending():
             return
 
-        if self.in_flight:
-            return
-
-        batch = self.pending
-        self.pending = []
-        voice_turns = [self._voice_messages.pop(message) for message in batch if message in self._voice_messages]
-        specialist_reply = any(message.startswith(("From Damage Engineer:", "From Tyres Engineer:",
-                                                   "From Power Unit Engineer:")) for message in batch)
-        voice_turn = max(voice_turns) if voice_turns else (self._voice_followup_turn if specialist_reply else None)
-        stale_voice = bool(voice_turns) and voice_turn != self._active_voice_turn
-        if voice_turn != self._active_voice_turn:
-            voice_turn = None
+        voice_turn = self._active_voice_turn if self._voice_pending else None
+        if voice_turn is None:
+            batch, self.pending = self.pending, []
+        else:
+            batch, self._voice_pending = self._voice_pending, []
 
         self.in_flight = True
         agent = self.agent
-        response = None
+        generation = self._reset_generation
         try:
             response = await self._run_agent(batch)
-            if self.agent is not agent:
-                response = None
-            if voice_turn is not None and voice_turn != self._active_voice_turn:
-                stale_voice = True
-                voice_turn = None
-            if response and is_copy_ack(response) and voice_turn is not None:
-                response = "To Fernando: Copy."
-            if response and not is_copy_ack(response):
-                ts = format_session_time(self._session_time_fn())
-                messages = self._split_response(response)
-                has_driver_reply = False
-                for msg in messages:
-                    self.responses_log.append({"text": msg, "time": ts})
-                    for prefix in ("To Fernando:", "To Driver:"):
-                        if msg.startswith(prefix):
-                            has_driver_reply = True
-                            speech = msg[len(prefix):].strip().removeprefix("Action:").strip()
-                            if voice_turn is not None and self._voice_reply_callback:
-                                self._voice_reply_callback(speech, voice_turn)
-                                self._voice_followup_turn = None
-                            elif self._speech_callback and not stale_voice:
-                                self._speech_callback(speech)
-                            break
-                if voice_turn is not None and not has_driver_reply and any(
-                    msg.startswith(tuple(self._specialist_dispatchers)) for msg in messages
-                ):
-                    self._voice_followup_turn = voice_turn
+            response_is_current = self.agent is agent and generation == self._reset_generation
+            if response_is_current and (voice_turn is None or self._is_current_turn(voice_turn)):
+                if response and is_copy_ack(response) and voice_turn is not None:
+                    response = "To Fernando: Copy."
+                if response and not is_copy_ack(response):
+                    blocks = self._split_response(response)
+                    self._publish_response(blocks, voice_turn)
+                    self._route_response(blocks, voice_turn)
         except Exception as exc:
             print(f"RaceEngineerAgent error: {exc}")
         finally:
             self.in_flight = False
 
-        # Route follow-up questions back to specialist agents
-        if response:
-            self._route_response(response)
-
-        if self.pending:
+        if self._has_pending():
             await self.flush()
 
-    def _route_response(self, response: str) -> None:
-        """Parse the race engineer's response and route follow-up questions to specialists.
+    def _has_pending(self) -> bool:
+        """Check for a driver turn or an ordinary radio batch."""
+        return bool(self._voice_pending or self.pending)
 
-        Handles multi-line messages per target: lines without a known prefix are
-        appended to the most recently matched target.
-        """
-        ts = format_session_time(self._session_time_fn())
+    def _is_current_turn(self, turn: int) -> bool:
+        """Check that a result belongs to the active push-to-talk turn."""
+        return turn == self._active_voice_turn
 
-        current_target: str | None = None
-        accumulated_lines: list[str] = []
-        blocks: list[tuple[str, str]] = []
+    def _publish_response(self, blocks: list[str], voice_turn: int | None) -> None:
+        """Log each block and speak the driver lines together."""
+        timestamp = format_session_time(self._session_time_fn())
+        speech = []
+        for block in blocks:
+            self.responses_log.append({"text": block, "time": timestamp})
+            if block.startswith(_DRIVER_PREFIXES):
+                instruction = block.partition(":")[2].strip().removeprefix("Action:").strip()
+                if instruction:
+                    speech.append(instruction)
+        if speech:
+            reply = " ".join(speech)
+            if voice_turn is not None and self._voice_reply_callback:
+                self._voice_reply_callback(reply, voice_turn)
+            elif self._speech_callback:
+                self._speech_callback(reply)
 
-        def _flush_block() -> None:
-            if current_target and accumulated_lines:
-                blocks.append((current_target, " ".join(accumulated_lines)))
+    def _route_response(self, blocks: list[str], voice_turn: int | None) -> None:
+        """Route specialist questions and collect their replies for the originating turn."""
+        timestamp = format_session_time(self._session_time_fn())
+        calls = []
+        for block in blocks:
+            target, separator, message = block.partition(":")
+            specialist = self._specialist_dispatchers.get(target + separator)
+            if specialist is not None and message.strip():
+                dispatcher, alerts_log = specialist
+                prefixed = f"From Race Engineer: {message.strip()}"
+                alerts_log.append({"level": "info", "message": prefixed, "time": timestamp})
+                if voice_turn is None:
+                    dispatcher.queue([prefixed])
+                else:
+                    calls.append((dispatcher, prefixed, target.removeprefix("To ")))
 
-        for line in response.strip().splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            matched = False
-            for prefix in self._specialist_dispatchers:
-                if line.startswith(prefix):
-                    _flush_block()
-                    current_target = prefix
-                    accumulated_lines = []
-                    remainder = line[len(prefix):].strip()
-                    if remainder:
-                        accumulated_lines.append(remainder)
-                    matched = True
-                    break
-            if not matched and current_target:
-                accumulated_lines.append(line)
+        if voice_turn is None or not calls:
+            return
+        is_current = partial(self._is_current_turn, voice_turn)
+        replies: dict[int, str | None] = {}
 
-        _flush_block()
+        # Continue the same driver turn once all its specialist calls finish.
+        def complete(index: int, name: str, response: str | None) -> None:
+            if not is_current():
+                return
+            replies[index] = f"From {name}: {response}" if response and not is_copy_ack(response) else None
+            if len(replies) == len(calls):
+                messages = [reply for index in range(len(calls)) if (reply := replies.get(index))]
+                if messages:
+                    self.queue(messages, voice_turn=voice_turn)
 
-        for target_key, msg in blocks:
-            dispatcher, alerts_log = self._specialist_dispatchers[target_key]
-            prefixed = f"From Race Engineer: {msg}"
-            dispatcher.queue([prefixed])
-            alerts_log.append({"level": "info", "message": prefixed, "time": ts})
+        for index, (dispatcher, message, name) in enumerate(calls):
+            dispatcher.queue_call(message, is_current, partial(complete, index, name))
 
     @staticmethod
     def _split_response(response: str) -> list[str]:
@@ -267,7 +257,7 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
         Continuation lines (no prefix) are appended to the current block.
         Text without any prefix is kept as a standalone block.
         """
-        prefixes = ("To Fernando:", "To Damage Engineer:", "To Tyres Engineer:", "To Power Unit Engineer:")
+        prefixes = (*_DRIVER_PREFIXES, "To Damage Engineer:", "To Tyres Engineer:", "To Power Unit Engineer:")
         blocks: list[str] = []
         current_lines: list[str] = []
 
@@ -292,6 +282,5 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
         super().reset()
         self.alerts_log.clear()
         self.responses_log.clear()
-        self._voice_messages.clear()
-        self._voice_followup_turn = None
+        self._voice_pending.clear()
         self._active_voice_turn = None

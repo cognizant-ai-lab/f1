@@ -48,6 +48,7 @@ class DuplexTurn:
         self.microphone: SimpleQueue[bytes] = SimpleQueue()
         self.released = Event()
         self.cancelled = Event()
+        self._capture_finished = Event()
         self._reply_lock = Lock()
         self._reply: str | None = None
         self._accepting_reply = False
@@ -61,12 +62,17 @@ class DuplexTurn:
     def feed(self, pcm: bytes) -> None:
         self.microphone.put(pcm)
 
+    def finish_capture(self) -> None:
+        """Allow the audio stream to finish once the capture limit is reached."""
+        self._capture_finished.set()
+
     def release(self) -> None:
+        self.finish_capture()
         self.released.set()
 
     def cancel(self) -> None:
         self.cancelled.set()
-        self.released.set()
+        self.release()
 
     def offer_reply(self, text: str) -> bool:
         """Give this session one engineer reply while its route is still open."""
@@ -123,7 +129,10 @@ class DuplexTurn:
         try:
             with self._open_session(api_key, model, voice, instructions) as socket:
                 transcript = self._listen(socket)
-                if not transcript or self.cancelled.is_set():
+                if not transcript:
+                    return
+                self.released.wait()
+                if self.cancelled.is_set():
                     return
                 with self._reply_lock:
                     self._accepting_reply = True
@@ -174,13 +183,13 @@ class DuplexTurn:
                     except Empty:
                         break
                 chunk = bytes(pending[:INPUT_CHUNK_BYTES])
-                if chunk and (len(chunk) == INPUT_CHUNK_BYTES or self.released.is_set()):
+                if chunk and (len(chunk) == INPUT_CHUNK_BYTES or self._capture_finished.is_set()):
                     del pending[:len(chunk)]
                     samples = np.frombuffer(chunk, dtype="<i2")
                     positions = np.arange(len(samples) * 3 // 2) * (INPUT_RATE / SAMPLE_RATE)
                     pcm = np.interp(positions, np.arange(len(samples)), samples).astype("<i2").tobytes()
                     self._append_audio(socket, pcm)
-                elif self.released.is_set() and tail_chunks < 15:
+                elif self._capture_finished.is_set() and tail_chunks < 15:
                     self._append_audio(socket, SILENCE)
                     tail_chunks += 1
                 next_send = now + CHUNK_SECONDS
@@ -198,7 +207,7 @@ class DuplexTurn:
                 break
             if tail_chunks >= 15:
                 break
-        return "".join(fragments[key] for key in sorted(fragments)).strip() if self.released.is_set() else ""
+        return "".join(fragments[key] for key in sorted(fragments)).strip()
 
     def _wait_for_reply(self, socket: ClientConnection) -> str | None:
         deadline = monotonic() + 12

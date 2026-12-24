@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from typing import Any
 from typing import Callable
 
@@ -39,6 +40,7 @@ class BaseAgentDispatcher:
         self.in_flight: bool = False
         self._reset_generation = 0
         self.pending: list[str] = []
+        self._calls: deque[tuple[str, Callable[[], bool], Callable[[str | None], None]]] = deque()
         self.batch_handle: asyncio.TimerHandle | None = None
         self.telemetry_reader_fn: Callable[[], Callable[..., dict]] | None = None
         self.telemetry_reports_fn: Callable[[list[str]], None] | None = None
@@ -49,47 +51,67 @@ class BaseAgentDispatcher:
             self.telemetry_reports_fn(alert_texts)
         self.pending.extend(alert_texts)
 
-        if self.batch_handle is not None:
-            self.batch_handle.cancel()
+        self._schedule_flush(self.batch_delay)
 
+    def queue_call(
+        self, message: str, is_current: Callable[[], bool], complete: Callable[[str | None], None],
+    ) -> None:
+        """Queue a specialist call with its own reply destination."""
+        self._calls.append((message, is_current, complete))
         self._schedule_flush(self.batch_delay)
 
     def _schedule_flush(self, delay: float) -> None:
         """Schedule a batch on the telemetry event loop."""
+        if self.batch_handle is not None:
+            self.batch_handle.cancel()
         self.batch_handle = asyncio.get_running_loop().call_later(delay, lambda: asyncio.ensure_future(self.flush()))
 
     def resume_pending(self) -> None:
         """Dispatch alerts that accumulated before the agent was ready."""
-        if self.agent is not None and self.pending and self.batch_handle is None:
+        if self.agent is not None and self._has_pending() and self.batch_handle is None:
             self._schedule_flush(0)
+
+    def _has_pending(self) -> bool:
+        """Check for queued alerts or specialist calls."""
+        return bool(self.pending or self._calls)
 
     async def flush(self) -> None:
         """Drain the pending list and send the batch to the agent."""
         self.batch_handle = None
 
-        if self.agent is None or not self.pending:
+        if self.agent is None or self.in_flight:
             return
 
-        if self.in_flight:
+        while self._calls and not self._calls[0][1]():
+            self._calls.popleft()
+        call = self._calls.popleft() if self._calls else None
+        if call is not None:
+            batch = [call[0]]
+        elif self.pending:
+            batch, self.pending = self.pending, []
+        else:
             return
-
-        batch = self.pending
-        self.pending = []
 
         self.in_flight = True
         agent = self.agent
         generation = self._reset_generation
+        response = None
         try:
             response = await self._run_agent(batch)
-            if self.agent is agent and generation == self._reset_generation and response and not is_copy_ack(response):
-                self._on_response(response)
         except Exception as exc:
             print(f"{self.name} error: {exc}")
         finally:
             self.in_flight = False
 
-        # If more alerts arrived while we were busy, flush again
-        if self.pending:
+        if self.agent is agent and generation == self._reset_generation:
+            if call is not None and call[1]():
+                if response and not is_copy_ack(response):
+                    self._store_response(response)
+                call[2](response)
+            elif call is None and response and not is_copy_ack(response):
+                self._on_response(response)
+
+        if self._has_pending():
             await self.flush()
 
     async def _run_agent(self, messages: list[str]) -> str | None:
@@ -125,6 +147,10 @@ class BaseAgentDispatcher:
         Stores the response and timestamp. Subclasses override to add
         forwarding behaviour (e.g. to the race engineer).
         """
+        self._store_response(response)
+
+    def _store_response(self, response: str) -> None:
+        """Save a specialist reply and its timestamp."""
         self.response = response
         self.response_time = format_session_time(self._session_time_fn())
 
@@ -134,6 +160,7 @@ class BaseAgentDispatcher:
         self.response = None
         self.response_time = None
         self.pending = []
+        self._calls.clear()
         if self.batch_handle is not None:
             self.batch_handle.cancel()
             self.batch_handle = None
