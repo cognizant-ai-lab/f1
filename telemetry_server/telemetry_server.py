@@ -1,10 +1,10 @@
-"""WebSocket bridge that streams live F1 25 telemetry from UDP to the
+"""WebSocket bridge that streams live F1 25 and 2026 Season Pack telemetry from UDP to the
 race_engineer_hub web app.
 
 Usage:
     python -m telemetry_server
 
-Listens on UDP 20777 for F1 25 telemetry packets (decoded via
+Listens on UDP 20777 for F1 25 and 2026 Season Pack packets (decoded via
 ``common.f1_decoder.PacketDecoder``) and exposes a WebSocket server on
 port 8765.  The web app connects to ws://localhost:8765 and receives
 JSON frames with the latest telemetry state.
@@ -12,8 +12,11 @@ JSON frames with the latest telemetry state.
 
 import argparse
 import asyncio
+import logging
 import os
 
+from common.f1_structs.f1_constants import MAX_CARS_2025
+from common.f1_structs.f1_constants import MAX_CARS_BY_FORMAT
 from dotenv import load_dotenv
 
 from telemetry_server.alerts.aero_alert_processor import AeroAlertProcessor
@@ -110,7 +113,8 @@ class TelemetryServer:
         self.state[packet_id] = decoded
         if packet_id == 11:
             car_idx = decoded.get("m_carIdx", -1)
-            if 0 <= car_idx < 22:
+            max_cars = MAX_CARS_BY_FORMAT.get(decoded.get("m_packetFormat", 2025), MAX_CARS_2025)
+            if 0 <= car_idx < max_cars:
                 self.session_histories[car_idx] = decoded
 
     @staticmethod
@@ -149,7 +153,7 @@ async def main() -> None:
     """Parse CLI arguments and start the telemetry server."""
     load_dotenv()
 
-    parser = argparse.ArgumentParser(description="F1 25 telemetry WebSocket bridge")
+    parser = argparse.ArgumentParser(description="F1 telemetry WebSocket bridge")
     parser.add_argument(
         "--capture",
         action="store_true",
@@ -184,6 +188,7 @@ async def main() -> None:
     if args.speed != "1x" and not args.replay:
         parser.error("--speed can only be used with --replay")
 
+    logging.basicConfig(level=logging.INFO)
     server = TelemetryServer()
     await server.run(args)
 

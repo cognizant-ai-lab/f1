@@ -1,8 +1,12 @@
-"""F1 25 UDP telemetry constants.
+"""F1 25 and 2026 Season Pack UDP telemetry constants.
 
-All lookup tables are derived from the official F1 25 UDP specification appendices.
+All lookup tables are derived from the official EA UDP specification appendices.
 Import individual dicts as needed.
 """
+
+MAX_CARS_2025 = 22
+MAX_CARS_2026 = 24
+MAX_CARS_BY_FORMAT = {2025: MAX_CARS_2025, 2026: MAX_CARS_2026}
 
 # ---------------------------------------------------------------------------
 # Teams
@@ -45,9 +49,22 @@ TEAM_NAMES: dict[int, str] = {
     192: "Haas '24",
     193: "McLaren '24",
     194: "Sauber '24",
+    476: "Mercedes",
+    477: "Ferrari",
+    478: "Red Bull Racing",
+    479: "Williams",
+    480: "Aston Martin",
+    481: "Alpine",
+    482: "Racing Bulls",
+    483: "Haas",
+    484: "McLaren",
+    485: "Audi",
+    486: "Cadillac",
 }
 
 TEAM_ABBREVIATIONS: dict[int, str] = {
+    476: "MER", 477: "FER", 478: "RBR", 479: "WIL", 480: "AMR",
+    481: "ALP", 482: "RB", 483: "HAA", 484: "MCL", 485: "AUD", 486: "CAD",
     0: "MER",
     1: "FER",
     2: "RBR",
@@ -301,6 +318,7 @@ TRACK_NAMES: dict[int, str] = {
     39: "Silverstone (Reverse)",
     40: "Austria (Reverse)",
     41: "Zandvoort (Reverse)",
+    42: "Madrid",
 }
 
 # ---------------------------------------------------------------------------

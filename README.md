@@ -47,7 +47,10 @@ pip install -r requirements.txt
 
 ## Telemetry
 
-[EA F1 UDP specification](https://forums.ea.com/blog/f1-games-game-info-hub-en/ea-sports%E2%84%A2-f1%C2%AE25-udp-specification/12187347)
+See the EA UDP specifications for [F1 25][ea-f1-25-udp] and the [2026 Season Pack][ea-f1-26-udp].
+
+[ea-f1-25-udp]: https://forums.ea.com/blog/f1-games-game-info-hub-en/ea-sports%E2%84%A2-f1%C2%AE25-udp-specification/12187347
+[ea-f1-26-udp]: https://forums.ea.com/blog/f1-games-game-info-hub-en/ea-sports%E2%84%A2-f1%C2%AE25-2026-season-pack-udp-specification/12187347
 
 [F1 25 Telemetry Application (w/ PySide6)](https://github.com/Fredrik2002/f1-25-telemetry-application#)
 
@@ -92,13 +95,14 @@ Open [http://localhost:8081](http://localhost:8081) in a browser to see the Race
 
 ### Live telemetry
 
-In another terminal, start the telemetry WebSocket bridge (streams live F1 25 UDP data to the web app):
+In another terminal, start the telemetry WebSocket bridge to stream F1 25 or F1 26 UDP data to the web app:
 
 ```shell
 python -m telemetry_server
 ```
 
 > ⚠️ **Warning:** The F1 game must be configured to send telemetry to this server's IP address on UDP port 20777. In the game, go to **Settings → Telemetry Settings** and set the **IP Address** and **Port** to match the machine running the telemetry server.
+> The assistant detects the game's current UDP format automatically. It supports both **2025** and **2026**.
 
 ### Capturing telemetry
 
@@ -118,14 +122,16 @@ You can also download them manually from the GitHub releases page and place them
 
 ### Replaying telemetry
 
+Replace the example path with your capture file.
+
 Use `--replay` to play back a captured `.f1bin` file. The web app receives the data as if it were live:
 ```shell
-python -m telemetry_server --replay data/f1_25_capture.f1bin
+python -m telemetry_server --replay data/f1_26_capture.f1bin
 ```
 
 Add `--speed` to fast-forward the replay:
 ```shell
-python -m telemetry_server --replay data/f1_25_capture.f1bin --speed 10x
+python -m telemetry_server --replay data/f1_26_capture.f1bin --speed 10x
 ```
 
 ### Telemetry-only mode
@@ -137,7 +143,7 @@ python -m telemetry_server --no-agents
 
 It can be combined with `--replay`:
 ```shell
-python -m telemetry_server --no-agents --replay data/f1_25_capture.f1bin --speed 10x
+python -m telemetry_server --no-agents --replay data/f1_26_capture.f1bin --speed 10x
 ```
 
 ## Reinforcement Learning

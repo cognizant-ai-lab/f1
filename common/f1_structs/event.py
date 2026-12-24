@@ -51,7 +51,8 @@ EVENT_RETIREMENT = {
 }
 
 EVENT_DRS_DISABLED = {
-    "reason": "B",                          # uint8  - 0 = Wet track, 1 = Safety car deployed, 2 = Red flag, 3 = Min lap not reached
+    # 0 = wet track, 1 = safety car deployed, 2 = red flag, 3 = minimum lap not reached.
+    "reason": "B",
 }
 
 EVENT_TEAM_MATE_IN_PITS = {
@@ -100,7 +101,7 @@ EVENT_FLASHBACK = {
 }
 
 EVENT_BUTTONS = {
-    "buttonStatus": "I",                    # uint32 - Bit flags specifying which buttons are being pressed - see appendix
+    "buttonStatus": "I",  # Bit flags for the buttons currently pressed.
 }
 
 EVENT_OVERTAKE = {
@@ -118,4 +119,22 @@ EVENT_COLLISION = {
     "vehicle2Idx": "B",                     # uint8  - Vehicle index of the second vehicle involved in the collision
 }
 
-# PacketEventData: PACKET_HEADER + PACKET_EVENT_CODE + EventDataDetails (union, interpret per event type)
+EVENT_DETAILS = {
+    "BUTN": EVENT_BUTTONS,
+    "COLL": EVENT_COLLISION,
+    "DRSD": EVENT_DRS_DISABLED,
+    "DTSV": EVENT_DRIVE_THROUGH_PENALTY_SERVED,
+    "FLBK": EVENT_FLASHBACK,
+    "FTLP": EVENT_FASTEST_LAP,
+    "OVTK": EVENT_OVERTAKE,
+    "PENA": EVENT_PENALTY,
+    "RCWN": EVENT_RACE_WINNER,
+    "RTMT": EVENT_RETIREMENT,
+    "SCAR": EVENT_SAFETY_CAR,
+    "SGSV": EVENT_STOP_GO_PENALTY_SERVED,
+    "SPTP": EVENT_SPEED_TRAP,
+    "STLG": EVENT_START_LIGHTS,
+    "TMPT": EVENT_TEAM_MATE_IN_PITS,
+}
+
+EVENT_COLLISION_2026 = {**EVENT_COLLISION, "severity": "B"}
