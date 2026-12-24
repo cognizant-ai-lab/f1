@@ -144,8 +144,9 @@ class MessageBuilder:
             )
 
         if self._telemetry_history is not None and self._state_fn is not None:
+            state = self._state_fn()
             self._telemetry_history.sample(
-                self._state_fn(), aero=aero, tyres=tyres, compounds=(compound, compound_visual),
+                state, aero=aero, tyres=tyres, compounds=(compound, compound_visual),
                 power_unit=power_unit, lap=lap, location=location,
             )
 
