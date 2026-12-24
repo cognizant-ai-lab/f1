@@ -9,6 +9,7 @@ import os
 import queue
 import threading
 from contextlib import ExitStack
+from time import monotonic
 from typing import Any
 from typing import Callable
 
@@ -27,7 +28,7 @@ LOGGER = logging.getLogger(__name__)
 
 RADIO_DELIVERY = (
     "Deliver every message as an urgent race radio call. Start immediately and speak rapidly "
-    "with a strained, urgent tone and short pauses. Sound like an F1 race engineer under pressure. "
+    "with a strained, urgent tone and short pauses. Sound like an experienced engineer under pressure. "
     "Keep your voice steady and supportive. Hit the first action or key fact sharply. "
     "Give any dry line in the supplied text a light, understated delivery. "
     "Keep names, numbers, locations, and left or right unmistakable."
@@ -39,8 +40,10 @@ class VoiceIO:
 
     SAMPLE_RATE = INPUT_RATE
     OUTPUT_RATE = LIVE_OUTPUT_RATE
-    LIVE_MODEL = "gpt-live-1.2"
+    LIVE_MODEL = "gpt-live-1.1"
+    MIN_RECORDING_SECONDS = 0.25
     WHEEL_PTT_BUTTON = WheelControls.PTT_BUTTON
+    FANATEC_WHEEL_ID = (0x0EB7, 0x0004)
 
     def __init__(self, race_engineer: Any, loop: asyncio.AbstractEventLoop) -> None:
         """Set up voice state and worker controls."""
@@ -52,7 +55,7 @@ class VoiceIO:
         self._audio_error: type[Exception] = OSError
         self._keyboard: Any = None
         self._stream: Any = None
-        self._mic_device: Any = None
+        self._mic_device: int | str | None = None
         self._mic_rate = self.SAMPLE_RATE
         self._mic_channels = 1
         self._resampler: PcmResampler | None = None
@@ -63,6 +66,7 @@ class VoiceIO:
         self._duplex_sessions: set[DuplexTurn] = set()
         self._lock = threading.Lock()
         self._recording = False
+        self._recording_started = 0.0
         self._driver_speaking = threading.Event()
         self._driver_turn = 0
         self._wheel_stop = threading.Event()
@@ -99,9 +103,9 @@ class VoiceIO:
         try:
             self._mic_device, self._mic_rate, self._mic_channels = MicrophoneSettings.select(sounddevice)
         except (sounddevice.PortAudioError, OSError, ValueError, TypeError) as exc:
+            self._microphone_failed = True
             self._status_message = "Microphone unavailable"
             LOGGER.warning("Push-to-talk microphone unavailable: %s", exc)
-            return False
 
         try:
             self._ptt_key_hook = keyboard.hook_key(
@@ -123,8 +127,9 @@ class VoiceIO:
             self._wheel_stop.clear()
             self._wheel_worker = threading.Thread(target=self._poll_wheel_button, daemon=True)
             self._wheel_worker.start()
-        LOGGER.info("Hold %s, or wheel button %s when a wheel is detected, to talk.",
-                    WheelControls.KEYBOARD_PTT_KEY, self.WHEEL_PTT_BUTTON)
+        if self._mic_device is not None:
+            LOGGER.info("Hold %s, or wheel button %s when a wheel is detected, to talk.",
+                        WheelControls.KEYBOARD_PTT_KEY, self.WHEEL_PTT_BUTTON)
         return True
 
     def stop(self) -> None:
@@ -174,8 +179,8 @@ class VoiceIO:
             self._keyboard_blocked.clear()
 
     def _on_keyboard_ptt(self, event: Any) -> None:
-        """Handle push-to-talk when the keyboard is the active input."""
-        if self._wheel_detected.is_set() or self._keyboard_blocked.is_set():
+        """Handle keyboard push-to-talk when the driver is outside the radio text field."""
+        if self._keyboard_blocked.is_set():
             return
         if event.event_type == "down":
             self._on_ptt_down(event, source="keyboard")
@@ -195,6 +200,26 @@ class VoiceIO:
             "t150", "t248", "t300", "t500", "ts-xw", "ts-pc", "tmx", "t-gt",
         ))
 
+    def _find_wheel_ids(self, joystick: Any, state: ctypes.Array[ctypes.c_uint32],
+                        preferred_id: int | None) -> list[int]:
+        """Find the configured wheel or all matching Windows joystick IDs."""
+        if preferred_id is not None:
+            return [preferred_id] if joystick.joyGetPosEx(preferred_id, ctypes.byref(state)) == 0 else []
+
+        wheel_ids: list[int] = []
+        caps = JoystickCapabilities()
+        for device_id in range(joystick.joyGetNumDevs()):
+            if joystick.joyGetDevCapsW(device_id, ctypes.byref(caps), ctypes.sizeof(caps)) != 0:
+                continue
+            if caps.button_count < self.WHEEL_PTT_BUTTON:
+                continue
+            matches_fanatec = (caps.vendor_id, caps.product_id) == self.FANATEC_WHEEL_ID
+            if (matches_fanatec or self._is_wheel(caps.name)) and (
+                joystick.joyGetPosEx(device_id, ctypes.byref(state)) == 0
+            ):
+                wheel_ids.append(device_id)
+        return wheel_ids
+
     def _poll_wheel_button(self) -> None:
         """Read one-based Windows joystick button numbers without consuming game input."""
         joystick = ctypes.windll.winmm
@@ -205,58 +230,53 @@ class VoiceIO:
         if configured and not configured.isdecimal():
             LOGGER.warning("RACE_WHEEL_DEVICE_ID must be a zero-based Windows joystick ID; scanning devices.")
         preferred_id = int(configured) if configured.isdecimal() else None
-        caps = JoystickCapabilities()
-        connected_id = None
-        pressed = False
+        connected_ids: list[int] = []
+        pressed_id: int | None = None
         while not self._wheel_stop.wait(0.015):
-            if connected_id is None:
-                choices = (preferred_id,) if preferred_id is not None else range(joystick.joyGetNumDevs())
-                for device_id in choices:
-                    if preferred_id is None and (
-                        joystick.joyGetDevCapsW(device_id, ctypes.byref(caps), ctypes.sizeof(caps)) != 0
-                        or caps.button_count < self.WHEEL_PTT_BUTTON
-                        or not self._is_wheel(caps.name)
-                    ):
-                        continue
-                    if joystick.joyGetPosEx(device_id, ctypes.byref(state)) == 0:
-                        connected_id = device_id
-                        self._on_ptt_up(None, source="keyboard", submit=False)
-                        self._wheel_detected.set()
-                        LOGGER.info("Windows joystick %s: hold button %s to talk.", device_id, self.WHEEL_PTT_BUTTON)
-                        break
-                if connected_id is None:
+            if not connected_ids:
+                connected_ids = self._find_wheel_ids(joystick, state, preferred_id)
+                if not connected_ids:
                     self._wheel_stop.wait(1)
                     continue
-            if joystick.joyGetPosEx(connected_id, ctypes.byref(state)) != 0:
-                if pressed:
-                    self._on_ptt_up(None, source="wheel", submit=False)
-                connected_id = None
+                self._wheel_detected.set()
+                LOGGER.info("Windows wheel joystick IDs %s: hold button %s to talk.",
+                            connected_ids, self.WHEEL_PTT_BUTTON)
+
+            # Fanatec can expose the same wheel through multiple joystick IDs.
+            pressed_ids: list[int] = []
+            for device_id in connected_ids.copy():
+                if joystick.joyGetPosEx(device_id, ctypes.byref(state)) != 0:
+                    connected_ids.remove(device_id)
+                elif state[8] & button_mask:
+                    pressed_ids.append(device_id)
+
+            if pressed_id is not None and (pressed_id not in connected_ids or not pressed_ids):
+                self._on_ptt_up(None, source="wheel", submit=pressed_id in connected_ids)
+                pressed_id = None
+            elif pressed_id is None and pressed_ids:
+                pressed_id = pressed_ids[0]
+                self._on_ptt_down(None, source="wheel")
+
+            if not connected_ids:
                 self._wheel_detected.clear()
-                pressed = False
-                continue
-            button_down = bool(state[8] & button_mask)
-            if button_down != pressed:
-                pressed = button_down
-                if pressed:
-                    self._on_ptt_down(None, source="wheel")
-                else:
-                    self._on_ptt_up(None, source="wheel")
 
     def _on_ptt_down(self, _event: Any, *, source: str = "wheel") -> None:
         """Start microphone capture for the active input source."""
-        if not self._api_key:
+        if not self._api_key or self._mic_device is None:
             return
         with self._lock:
             if self._recording:
                 return
             self._recording = True
+            self._recording_started = monotonic()
             self._ptt_source = source
             self._audio_bytes = 0
             self._resampler = PcmResampler(self._mic_rate, self._mic_channels, self.SAMPLE_RATE)
 
         with self._speech_state_lock:
-            self._cancel_duplex_sessions()
-            self._speech_epoch += 1
+            # Let the line on the speaker finish while the microphone records the next request.
+            if self._duplex_turn is not None and not self._duplex_turn.owns_radio:
+                self._duplex_turn.cancel()
             duplex = self._duplex_turn = DuplexTurn()
             self._duplex_sessions.add(duplex)
             self._driver_turn += 1
@@ -334,8 +354,13 @@ class VoiceIO:
             self._ptt_source = None
             turn = self._driver_turn
             audio_bytes = self._audio_bytes
+            duration = monotonic() - self._recording_started
             duplex = self._duplex_turn
             stream, self._stream = self._stream, None
+            microphone_stalled = submit and audio_bytes == 0 and duration >= self.MIN_RECORDING_SECONDS
+            if microphone_stalled:
+                self._microphone_failed = True
+                self._status_message = "Microphone sent no audio. Check the system input device."
 
         if stream is not None:
             try:
@@ -349,9 +374,12 @@ class VoiceIO:
         if not submit:
             duplex.cancel()
             self._loop.call_soon_threadsafe(self._finish_driver_turn, turn, "")
-        elif audio_bytes < self.SAMPLE_RATE * 2 // 4:
+        elif audio_bytes < self.SAMPLE_RATE * 2 * self.MIN_RECORDING_SECONDS:
             duplex.cancel()
-            LOGGER.info("Recording too short; ignored.")
+            if microphone_stalled:
+                LOGGER.warning("Microphone device %s sent no audio in %.1f seconds.", self._mic_device, duration)
+            else:
+                LOGGER.info("Ignored a short recording.")
             self._loop.call_soon_threadsafe(self._finish_driver_turn, turn, "")
         else:
             duplex.release()
@@ -369,7 +397,8 @@ class VoiceIO:
 
         def playback(render) -> None:
             with self._playback_lock:
-                if not duplex.cancelled.is_set() and epoch == self._speech_epoch:
+                # A reply can become stale while it waits for the speaker.
+                if turn == self._driver_turn and not duplex.cancelled.is_set() and epoch == self._speech_epoch:
                     self._stream_pcm(epoch, render)
 
         def on_unavailable(text: str | None) -> None:

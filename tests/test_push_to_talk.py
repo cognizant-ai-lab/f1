@@ -5,6 +5,7 @@ import base64
 import ctypes
 import json
 import sys
+from collections.abc import Callable
 from importlib import import_module
 from pathlib import Path
 from queue import Empty
@@ -111,7 +112,37 @@ class TestPushToTalk(TestCase):
         finally:
             loop.close()
 
-    def test_keyboard_ptt_is_used_without_a_wheel_and_blocked_while_typing(self):
+    def test_missing_microphone_keeps_spoken_replies_enabled(self) -> None:
+        """Allow typed driver messages to receive spoken replies without a microphone."""
+        self.monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+        keyboard = Mock()
+        sounddevice = Mock(PortAudioError=OSError)
+        engineer = Mock()
+        loop = asyncio.new_event_loop()
+        try:
+            voice = VoiceIO(engineer, loop)
+            with (
+                patch.dict(sys.modules, {"keyboard": keyboard, "sounddevice": sounddevice}),
+                patch.object(MicrophoneSettings, "select", side_effect=ValueError("No input device")),
+                patch("telemetry_server.voice_io.threading.Thread"),
+                patch("telemetry_server.voice_io.DuplexTurn") as duplex,
+            ):
+                self.assertTrue(voice.start())
+                self.assertFalse(voice.status().get("available"))
+                self.assertEqual(voice.status().get("message"), "Microphone unavailable")
+                voice._on_ptt_down(None, source="keyboard")
+                sounddevice.RawInputStream.assert_not_called()
+                speak = engineer.set_speech_callback.call_args.args[0]
+                speak("Radio check.")
+                voice._speech_queue.put(None)
+                voice._speech_loop()
+                duplex.return_value.play_directive.assert_called_once()
+                voice.stop()
+        finally:
+            loop.close()
+
+    def test_keyboard_ptt_remains_available_with_a_wheel(self) -> None:
+        """Allow keyboard push-to-talk with a wheel and block it while typing."""
         loop = asyncio.new_event_loop()
         try:
             voice = VoiceIO(Mock(), loop)
@@ -126,7 +157,8 @@ class TestPushToTalk(TestCase):
             voice._on_ptt_down.reset_mock()
             voice._wheel_detected.set()
             voice._on_keyboard_ptt(down)
-            voice._wheel_detected.clear()
+            voice._on_ptt_down.assert_called_once_with(down, source="keyboard")
+            voice._on_ptt_down.reset_mock()
             voice.set_keyboard_blocked(True)
             voice._on_keyboard_ptt(down)
             voice._on_ptt_down.assert_not_called()
@@ -171,6 +203,7 @@ class TestPushToTalk(TestCase):
             voice = VoiceIO(engineer, asyncio.get_running_loop())
             voice._api_key = "test-key"
             voice._sd = Mock()
+            voice._mic_device = 0
             turn = Mock()
             turn.cancelled.is_set.return_value = False
             turn.owns_radio = False
@@ -187,7 +220,78 @@ class TestPushToTalk(TestCase):
 
         asyncio.run(drive())
 
-    def test_only_wheel_button_three_starts_recording(self):
+    def test_push_to_talk_lets_current_line_finish(self) -> None:
+        """Keep active audio and clear queued calls at the start of a driver request."""
+        for owns_radio in (True, False):
+            with self.subTest(owns_radio=owns_radio), asyncio.Runner() as runner:
+                voice = VoiceIO(Mock(), runner.get_loop())
+                voice._api_key = "test-key"
+                voice._sd = Mock()
+                voice._mic_device = 0
+                voice.speak_directive("Queued call.")
+                self.assertFalse(voice._speech_queue.empty())
+
+                previous = Mock(owns_radio=owns_radio)
+                voice._duplex_turn = previous
+                voice._duplex_sessions.add(previous)
+                playback_epoch = voice._speech_epoch
+
+                with patch("telemetry_server.voice_io.threading.Thread"):
+                    voice._on_ptt_down(None, source="keyboard")
+
+                self.assertEqual(voice._speech_epoch, playback_epoch)
+                self.assertEqual(previous.cancel.call_count, int(not owns_radio))
+                self.assertTrue(voice._speech_queue.empty())
+                voice.stop()
+
+    def test_previous_reply_cannot_start_after_a_new_turn(self) -> None:
+        """Skip an old reply that reaches playback after the driver starts a new turn."""
+        with asyncio.Runner() as runner:
+            voice = VoiceIO(Mock(), runner.get_loop())
+            voice._api_key = "test-key"
+            voice._driver_turn = 2
+            previous = Mock()
+            previous.cancelled.is_set.return_value = False
+
+            def send_reply(
+                _key: str, _model: str, _voice: str, _deliver: Callable[[str], None],
+                playback: Callable[[Mock], None], _unavailable: Callable[[str | None], None], **_options: str,
+            ) -> None:
+                """Offer audio from the previous turn."""
+                playback(Mock())
+
+            previous.run.side_effect = send_reply
+            with patch.object(voice, "_stream_pcm") as play:
+                voice._run_duplex(previous, 1, voice._speech_epoch)
+            previous.run.assert_called_once()
+            play.assert_not_called()
+
+    def test_recording_without_input_buffers_reports_microphone_failure(self) -> None:
+        """Report a stalled input stream after a push-to-talk hold."""
+        async def drive() -> None:
+            # Run the driver turn callbacks on the same loop as the dispatcher.
+            engineer = Mock()
+            voice = VoiceIO(engineer, asyncio.get_running_loop())
+            voice._api_key = "test-key"
+            voice._sd = Mock()
+            voice._mic_device = 0
+            with (
+                patch("telemetry_server.voice_io.DuplexTurn") as duplex,
+                patch("telemetry_server.voice_io.threading.Thread"),
+                patch("telemetry_server.voice_io.monotonic", side_effect=(1.0, 2.0)),
+            ):
+                voice._on_ptt_down(None, source="keyboard")
+                voice._on_ptt_up(None, source="keyboard")
+                await asyncio.sleep(0)
+            self.assertEqual(voice.status().get("message"), "Microphone sent no audio. Check the system input device.")
+            duplex.return_value.cancel.assert_called_once()
+            duplex.return_value.release.assert_not_called()
+            engineer.finish_driver_turn.assert_called_once_with(1, "")
+
+        asyncio.run(drive())
+
+    def test_button_three_on_second_fanatec_interface_starts_recording(self) -> None:
+        """Read the second Fanatec interface without using a gamepad for radio."""
         monkeypatch = self.monkeypatch
         monkeypatch.delenv("RACE_WHEEL_DEVICE_ID", raising=False)
         loop = asyncio.new_event_loop()
@@ -198,21 +302,24 @@ class TestPushToTalk(TestCase):
             states = iter((0, 1, 4, 4, 0))
 
             class FakeJoystick:
-                """Expose one gamepad and one wheel to the Windows scanner."""
+                """Expose one gamepad and two generic Fanatec interfaces."""
 
                 def joyGetNumDevs(self):
-                    return 2
+                    return 3
 
                 def joyGetDevCapsW(self, device_id, pointer, size):
                     caps = ctypes.cast(pointer, ctypes.POINTER(JoystickCapabilities)).contents
-                    caps.name = "Xbox Controller" if device_id == 0 else "Fanatec Racing Wheel"
+                    caps.name = "Xbox Controller" if device_id == 0 else "Microsoft PC-joystick driver"
+                    if device_id != 0:
+                        caps.vendor_id = 0x0EB7
+                        caps.product_id = 0x0004
                     caps.button_count = 12
                     return 0
 
                 def joyGetPosEx(self, device_id, pointer):
-                    assert device_id == 1
+                    assert device_id in (1, 2)
                     state = ctypes.cast(pointer, ctypes.POINTER(ctypes.c_uint32))
-                    state[8] = next(states)
+                    state[8] = next(states) if device_id == 2 else 0
                     return 0
 
             def on_up(_event, *, source, submit=True):
@@ -314,6 +421,7 @@ class TestPushToTalk(TestCase):
             voice = VoiceIO(engineer, asyncio.get_running_loop())
             voice._api_key = "test-key"
             voice._sd = Mock()
+            voice._mic_device = 0
             engineer.set_speech_callback(voice.speak_directive, voice.speak_driver_reply)
             played = []
 
@@ -357,8 +465,9 @@ class TestPushToTalk(TestCase):
         self.assertEqual(spoken, ["Norris is behind."])
         start = next(message for message in socket.messages if message.get("type") == "session.start")
         session = start.get("session")
-        self.assertEqual(session.get("model"), "gpt-live-1.2")
+        self.assertEqual(session.get("model"), "gpt-live-1.1")
         self.assertEqual(session.get("audio").get("output").get("voice"), "marin")
+        self.assertIn("Sound like an experienced engineer under pressure.", session.get("instructions", ""))
 
     def test_new_turn_does_not_speak_an_older_reply(self):
         entered, release = Event(), Event()
