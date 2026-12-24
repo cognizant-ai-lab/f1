@@ -39,6 +39,7 @@ class MessageBuilder:
         state_fn: Callable[[], dict] | None = None,
         session_histories_fn: Callable[[], dict] | None = None,
         telemetry_history=None,
+        voice_status_fn=None,
     ) -> None:
         """Initialise the message builder.
 
@@ -69,6 +70,12 @@ class MessageBuilder:
         self._state_fn = state_fn
         self._session_histories_fn = session_histories_fn
         self._telemetry_history = telemetry_history
+        self._strategy_identity: tuple[object, ...] | None = None
+        self._strategy_lap = None
+        self._strategy_invalid = False
+        self._strategy_warnings = 0
+        self._strategy_session_time = None
+        self._voice_status_fn = voice_status_fn
 
     def build(self) -> tuple[str, list[dict], list[dict], list[dict]]:
         """Build a JSON message from the latest merged state via the adapter.
@@ -147,6 +154,7 @@ class MessageBuilder:
                 state, aero=aero, tyres=tyres, compounds=(compound, compound_visual),
                 power_unit=power_unit, lap=lap, location=location,
             )
+            self._update_strategy(state)
 
         # Enrich alert messages with location (mutates shared dicts in alerts_log)
         if location:
@@ -177,6 +185,7 @@ class MessageBuilder:
             "lapDistance": lap.get("lapDistance", 0),
             "speed": aero.get("speed", 0),
             "sessionTime": session_time,
+            "voice": self._voice_status_fn() if self._voice_status_fn else {"available": False},
             "powerUnit": power_unit,
             "aero": aero,
             "session": session,
@@ -223,3 +232,51 @@ class MessageBuilder:
             "standings": standings_data,
         })
         return msg, new_aero_alerts, new_tyre_alerts, new_pu_alerts
+
+    def _update_strategy(self, state: dict) -> None:
+        """Send fresh lap and track-limit changes to the 2026 strategy agent."""
+        if self._dispatch.season != 2026 or self._dispatch.strategy.agent is None:
+            return
+        reference = state.get(6, {})
+        packet = state.get(2, {})
+        identity_keys = ("m_packetFormat", "m_sessionUID", "m_playerCarIndex")
+        identity = tuple(reference.get(key) for key in identity_keys)
+        if identity != tuple(packet.get(key) for key in identity_keys):
+            return
+        session_time = reference.get("m_sessionTime", 0)
+        age = session_time - packet.get("m_sessionTime", float("-inf"))
+        if not -0.25 <= age <= 3:
+            return
+        player = packet.get("m_playerCarIndex", 255)
+        cars = packet.get("m_lapData", [])
+        if not 0 <= player < len(cars):
+            return
+        data = cars[player]
+        if identity != self._strategy_identity or (
+            self._strategy_session_time is not None and session_time < self._strategy_session_time
+        ):
+            self._dispatch.strategy.reset()
+            self._strategy_identity = identity
+            self._strategy_lap = None
+            self._strategy_invalid = False
+            self._strategy_warnings = 0
+        self._strategy_session_time = session_time
+        lap = data.get("m_currentLapNum")
+        if lap:
+            self._dispatch.strategy.update_straight_mode(lap)
+        invalid = bool(data.get("m_currentLapInvalid", 0))
+        warnings = data.get("m_cornerCuttingWarnings", 0)
+        messages = []
+        if invalid and (lap != self._strategy_lap or not self._strategy_invalid):
+            messages.append(f"From Telemetry: Lap {lap} is invalid. Reset for the next lap.")
+        if warnings > self._strategy_warnings:
+            messages.append(f"From Telemetry: Track limits warning count is {warnings}.")
+        new_lap = bool(lap) and lap != self._strategy_lap
+        if new_lap:
+            messages.append(
+                f"From Telemetry: Per-lap strategy check. Lap {lap}, "
+                f"position P{data.get('m_carPosition', '?')}. Check Overtake."
+            )
+        self._strategy_lap, self._strategy_invalid, self._strategy_warnings = lap, invalid, warnings
+        if messages:
+            self._dispatch.strategy.queue(messages, immediate=new_lap)

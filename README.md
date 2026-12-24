@@ -153,6 +153,9 @@ python -m telemetry_server --no-agents --replay data/f1_26_capture.f1bin --speed
 ## Agent network
 
 See [Registry tools](docs/registry_tools.md) for live lookups and the optional `F1_WHEEL_BINDINGS_FILE` profile.
+The server selects the F1 25 or F1 26 network from the player's car regulations in 2026 UDP telemetry.
+The F1 26 network includes a Strategy Engineer for Straight Mode, Overtake, and lap strategy.
+The 2025 UDP format selects the F1 25 network.
 
 To test each agent independently, start Neuro SAN Studio:
 ```shell
@@ -194,3 +197,18 @@ The agent network supports observability via [Neuro SAN Studio](https://github.c
 - **Arize Phoenix** — AI observability and tracing
 
 For setup instructions, see the [Neuro SAN Studio Observability docs](https://github.com/cognizant-ai-lab/neuro-san-studio/blob/main/docs/plugins.md#observability).
+
+## Push-to-talk
+
+Install the optional dependencies with `python -m pip install -r requirements-voice.txt`.
+Set `RACE_VOICE_ENABLED=true` and `OPENAI_API_KEY` in `.env` to enable push-to-talk.
+Hold T to talk when you use a keyboard or game controller.
+When the server detects a wheel on Windows, hold wheel button 3 instead.
+Release the control to send your message.
+Each hold captures up to 15 seconds and sends the audio to GPT-Live-1.2.
+The race engineer replies through GPT-Live-1.2 with Marin as the default voice.
+
+The server detects common wheel names.
+If it does not detect your wheel, set `RACE_WHEEL_DEVICE_ID` to its zero-based Windows joystick ID.
+If the default microphone is unavailable, set `RACE_MIC_DEVICE` to an input device index or name.
+The microphone records only while you hold push-to-talk.

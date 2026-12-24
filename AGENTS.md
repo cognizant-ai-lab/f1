@@ -152,9 +152,16 @@ Live capture and replay use the `.f1bin` format through `common.f1_capture`.
 ### Neuro SAN
 
 - HOCON agent configs include a `metadata` section with `description`, `tags`, and `sample_queries`.
+- Select the F1 26 network from the player's 2026 regulations in packet 16.
+- Use the F1 25 network with 2025 UDP or a legacy car.
+- The F1 26 Strategy Engineer handles deployment and lap strategy. See [Registry tools](docs/registry_tools.md).
 
 ## Environment variables
 
 - `OPENAI_API_KEY` — required for LLM calls
 - `AGENT_MANIFEST_FILE` — defaults to `registries/manifest.hocon`
 - `F1_WHEEL_BINDINGS_FILE` — optional wheel profile. See [Registry tools](docs/registry_tools.md).
+- `RACE_VOICE_ENABLED` — defaults to `false`. Install `requirements-voice.txt` and set it to `true` to enable radio.
+- `RACE_LIVE_VOICE` — defaults to `marin`.
+- `RACE_MIC_DEVICE` — optional microphone index or device name.
+- `RACE_WHEEL_DEVICE_ID` — optional zero-based Windows joystick ID.
