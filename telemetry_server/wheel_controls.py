@@ -54,7 +54,8 @@ class WheelControls:
         best_match = ""
         response = None
         for line in reference.splitlines():
-            if not line.startswith("| ") or line.count("|") != 4:
+            line = line.strip()
+            if not line.startswith("|") or not line.endswith("|") or line.count("|") != 4:
                 continue
             control, position, bindings = (cell.strip() for cell in line.strip("|").split("|"))
             bindings = bindings.replace("Overtake / Boost", "Overtake")
