@@ -152,6 +152,9 @@ Live capture and replay use the `.f1bin` format through `common.f1_capture`.
 ### Neuro SAN
 
 - HOCON agent configs include a `metadata` section with `description`, `tags`, and `sample_queries`.
+- Select the F1 26 network from the player's 2026 regulations in packet 16.
+- Use the F1 25 network with 2025 UDP or a legacy car.
+- The F1 26 Strategy Engineer handles deployment and lap strategy. See [Registry tools](docs/registry_tools.md).
 
 ## Environment variables
 

@@ -13,6 +13,7 @@ from telemetry_server.dispatch.base_agent_dispatcher import BaseAgentDispatcher
 from telemetry_server.race_tools import LIVE_LEADERBOARD_KEY
 from telemetry_server.race_tools import RACE_LOOKUP_KEY
 from telemetry_server.race_tools import RaceTools
+from telemetry_server.role_telemetry_tool import ROLE_READERS_KEY
 
 _DRIVER_PREFIXES = ("To Fernando:", "To Driver:")
 
@@ -41,17 +42,29 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
         # Set after construction via set_specialist_dispatchers()
         self._specialist_dispatchers: dict[str, tuple[BaseAgentDispatcher, list[dict]]] = {}
         self.race_tools: RaceTools | None = None
+        self.specialist_readers_fn: Callable[[], dict] | None = None
         self._speech_callback: Callable[[str], None] | None = None
+        self._timed_speech_callback: Callable[[str, Callable[[], bool]], None] | None = None
         self._voice_reply_callback: Callable[[str, int], None] | None = None
         self._active_voice_turn: int | None = None
         self._voice_pending: list[str] = []
 
     def set_speech_callback(
         self, speak: Callable[[str], None] | None, speak_driver_reply: Callable[[str, int], None] | None,
+        speak_timed: Callable[[str, Callable[[], bool]], None] | None = None,
     ) -> None:
         """Bind nonblocking audio output callbacks."""
         self._speech_callback = speak
         self._voice_reply_callback = speak_driver_reply
+        self._timed_speech_callback = speak_timed
+
+    def announce_strategy_cue(self, text: str, still_current: Callable[[], bool]) -> None:
+        """Show a strategy cue immediately and pass its time limit to the radio."""
+        self.responses_log.append({
+            "text": f"To Driver: {text}", "time": format_session_time(self._session_time_fn()),
+        })
+        if self._timed_speech_callback:
+            self._timed_speech_callback(text, still_current)
 
     def begin_driver_turn(self, turn: int) -> None:
         """Invalidate any prior voice turn when the driver starts speaking."""
@@ -71,6 +84,8 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
     def _tool_context(self) -> dict:
         """Connect the race engineer to live lookups."""
         context = super()._tool_context()
+        if self.specialist_readers_fn is not None:
+            context[ROLE_READERS_KEY] = self.specialist_readers_fn()
         loop = asyncio.get_running_loop()
 
         if (race_tools := self.race_tools) is not None:
@@ -137,6 +152,11 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
             lambda: asyncio.ensure_future(self.flush()),
         )
 
+    def record_context(self, messages: list[str]) -> None:
+        """Save routine specialist reports without scheduling radio output."""
+        if self.telemetry_reports_fn:
+            self.telemetry_reports_fn(messages)
+
     async def flush(self) -> None:
         """Dispatch driver turns apart from ordinary telemetry batches."""
         self.batch_handle = None
@@ -151,9 +171,11 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
 
         self.in_flight = True
         agent = self.agent
+        generation = self._reset_generation
         try:
             response = await self._run_agent(batch)
-            if self.agent is agent and (voice_turn is None or self._is_current_turn(voice_turn)):
+            response_is_current = self.agent is agent and generation == self._reset_generation
+            if response_is_current and (voice_turn is None or self._is_current_turn(voice_turn)):
                 if response and is_copy_ack(response) and voice_turn is not None:
                     response = "To Fernando: Copy."
                 if response and not is_copy_ack(response):

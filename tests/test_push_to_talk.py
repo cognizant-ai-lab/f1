@@ -55,12 +55,13 @@ class TestPushToTalk(TestCase):
                 server = TelemetryServer()
                 args = SimpleNamespace(no_agents=False, replay=None, capture=False)
                 with (
-                    patch.object(server.dispatch_manager, "init_agents"),
+                    patch.object(server.dispatch_manager, "init_agents") as init_agents,
                     patch.object(server.websocket_server, "serve", return_value=MagicMock()),
                     patch.object(server.telemetry_input, "udp_reader", new_callable=AsyncMock),
                     patch("telemetry_server.voice_io.VoiceIO") as factory,
                 ):
                     asyncio.run(server.run(args))
+                init_agents.assert_not_called()
                 self.assertEqual(factory.call_count, int(enabled))
                 self.assertEqual(factory.return_value.start.call_count, int(enabled))
 
@@ -74,6 +75,21 @@ class TestPushToTalk(TestCase):
             WheelControls.answer("How do I push-to-talk?"),
             "When voice is enabled, hold T on the keyboard or button 3 on a detected wheel. Release to send.",
         )
+
+    def test_timed_cue_drops_if_it_expires_while_waiting_for_radio(self):
+        loop = asyncio.new_event_loop()
+        try:
+            voice = VoiceIO(Mock(), loop)
+            voice._api_key = "test-key"
+            still_current = Mock(return_value=True)
+            voice.speak_directive("Straight Mode ahead.", still_current)
+            still_current.return_value = False
+            voice._speech_queue.put(None)
+            with patch("telemetry_server.voice_io.DuplexTurn") as duplex:
+                voice._speech_loop()
+                duplex.assert_not_called()
+        finally:
+            loop.close()
 
     def test_start_registers_t_without_opening_a_microphone_or_session(self):
         monkeypatch = self.monkeypatch

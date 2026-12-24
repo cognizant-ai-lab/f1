@@ -38,11 +38,12 @@ class BaseAgentDispatcher:
         self.response: str | None = None
         self.response_time: str | None = None
         self.in_flight: bool = False
+        self._reset_generation = 0
         self.pending: list[str] = []
         self._calls: deque[tuple[str, Callable[[], bool], Callable[[str | None], None]]] = deque()
         self.batch_handle: asyncio.TimerHandle | None = None
-        self.telemetry_reader_fn = None
-        self.telemetry_reports_fn = None
+        self.telemetry_reader_fn: Callable[[], Callable[..., dict]] | None = None
+        self.telemetry_reports_fn: Callable[[list[str]], None] | None = None
 
     def queue(self, alert_texts: list[str]) -> None:
         """Add alert texts to the pending list and (re)start the batch timer."""
@@ -64,6 +65,11 @@ class BaseAgentDispatcher:
         if self.batch_handle is not None:
             self.batch_handle.cancel()
         self.batch_handle = asyncio.get_running_loop().call_later(delay, lambda: asyncio.ensure_future(self.flush()))
+
+    def resume_pending(self) -> None:
+        """Dispatch alerts that accumulated before the agent was ready."""
+        if self.agent is not None and self._has_pending() and self.batch_handle is None:
+            self._schedule_flush(0)
 
     def _has_pending(self) -> bool:
         """Check for queued alerts or specialist calls."""
@@ -88,6 +94,7 @@ class BaseAgentDispatcher:
 
         self.in_flight = True
         agent = self.agent
+        generation = self._reset_generation
         response = None
         try:
             response = await self._run_agent(batch)
@@ -96,7 +103,7 @@ class BaseAgentDispatcher:
         finally:
             self.in_flight = False
 
-        if self.agent is agent:
+        if self.agent is agent and generation == self._reset_generation:
             if call is not None and call[1]():
                 if response and not is_copy_ack(response):
                     self._store_response(response)
@@ -128,9 +135,11 @@ class BaseAgentDispatcher:
 
     def _tool_context(self) -> dict:
         """Bind this agent's telemetry reader to the current session."""
-        if self.telemetry_reader_fn is None:
+        reader_factory = self.telemetry_reader_fn
+        if not callable(reader_factory):
             return {}
-        return {TELEMETRY_READER_KEY: self.telemetry_reader_fn()}
+        # The dispatch manager binds this factory after construction.
+        return {TELEMETRY_READER_KEY: reader_factory()}  # pylint: disable=not-callable
 
     def _on_response(self, response: str) -> None:
         """Handle a non-copy-ack response from the agent.
@@ -146,7 +155,8 @@ class BaseAgentDispatcher:
         self.response_time = format_session_time(self._session_time_fn())
 
     def reset(self) -> None:
-        """Clear all dispatcher state (e.g. on session change)."""
+        """Clear queued work and invalidate any response still in flight."""
+        self._reset_generation += 1
         self.response = None
         self.response_time = None
         self.pending = []

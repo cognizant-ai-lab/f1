@@ -23,4 +23,9 @@
     "tyres_engineer.hocon": true,
     "power_unit_engineer.hocon": true,
     "race_engineer.hocon": true,
+    "race_engineer_2026.hocon": true,
+    "damage_engineer_2026.hocon": true,
+    "tyres_engineer_2026.hocon": true,
+    "power_unit_engineer_2026.hocon": true,
+    "strategy_engineer_2026.hocon": true,
 }

@@ -153,6 +153,9 @@ python -m telemetry_server --no-agents --replay data/f1_26_capture.f1bin --speed
 ## Agent network
 
 See [Registry tools](docs/registry_tools.md) for live lookups and the optional `F1_WHEEL_BINDINGS_FILE` profile.
+The server selects the F1 25 or F1 26 network from the player's car regulations in 2026 UDP telemetry.
+The F1 26 network includes a Strategy Engineer for Straight Mode, Overtake, and lap strategy.
+The 2025 UDP format selects the F1 25 network.
 
 To test each agent independently, start Neuro SAN Studio:
 ```shell

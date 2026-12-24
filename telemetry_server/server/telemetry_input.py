@@ -14,6 +14,8 @@ from common.f1_capture.udp_listener import UdpListener
 from common.f1_decoder.packet_decode_warning import PacketDecodeWarning
 from common.f1_decoder.packet_decoder import PacketDecoder
 
+LOGGER = logging.getLogger(__name__)
+
 if TYPE_CHECKING:
     from telemetry_server.telemetry_server import TelemetryServer
 
@@ -78,11 +80,10 @@ class TelemetryInput:
                     server.session_histories = {}
                     server.track_location.set_track(server.adapter.get_track_id())
                     context = server.adapter.get_session_context()
-                    if server.agents_enabled:
-                        print(f"New session detected \u2014 re-initializing agents\n{context}")
-                        await asyncio.to_thread(server.dispatch_manager.reinit_agents, context)
-                    else:
-                        print(f"New session detected\n{context}")
+                    LOGGER.info("New session detected\n%s", context)
+
+                if server.agents_enabled and isinstance(server.agent_season.identity, tuple):
+                    await server.sync_agent_network()
 
                 # Trigger on Car Telemetry (packet 6)
                 if packet_id == 6:
@@ -100,10 +101,10 @@ class TelemetryInput:
 
         path = Path(filepath)
         if not path.exists():
-            print(f"ERROR: file not found: {filepath}")
+            LOGGER.error("Replay file not found: %s", filepath)
             return
 
-        print(f"Replaying {filepath} ({speed}x) ...")
+        LOGGER.info("Replaying %s (%sx)", filepath, speed)
 
         session = ReplaySession(path, speed=speed, max_gap=max_gap, on_packet=server.observe_packet)
         # Share the replay's state dict with the adapter
@@ -128,11 +129,10 @@ class TelemetryInput:
                     server.session_histories = {}
                     server.track_location.set_track(server.adapter.get_track_id())
                     context = server.adapter.get_session_context()
-                    if server.agents_enabled:
-                        print(f"New session detected in replay \u2014 re-initializing agents\n{context}")
-                        await asyncio.to_thread(server.dispatch_manager.reinit_agents, context)
-                    else:
-                        print(f"New session detected in replay\n{context}")
+                    LOGGER.info("New session detected in replay\n%s", context)
+
+                if server.agents_enabled:
+                    await server.sync_agent_network()
 
                 # Store histories only after resetting the state for a new session.
                 history = server.state.get(11)
@@ -146,4 +146,4 @@ class TelemetryInput:
             session.stop()
             await replay_task
 
-        print(f"Replay complete \u2014 {session.packets_received} packets sent.")
+        LOGGER.info("Replay complete. Sent %s packets.", session.packets_received)

@@ -1,0 +1,40 @@
+# Optional metadata describing this agent network
+metadata {
+    description = "Assess the engine, gearbox, fuel, and battery of the F1 26 car."
+    tags = ["F1"]
+    sample_queries = [
+        "How is the power unit holding up?",
+        "ALERT WARNING Engine temp 125°C — running hot [near Turn 14, S3 (60%), lap 44%] 05:12 TEMP",
+        "ALERT WARNING Engine damage detected (8%) [at Turn 7, S2 (15%), lap 31%] 18:45 ICE",
+    ]
+}
+
+# Load the shared LLM configuration from a single source of truth.
+# This allows users to change the model in one file rather than
+# modifying the configuration for each agent network.
+# Note that the file path here is relative to the root level of the repo.
+include "registries/llm_config.hocon",
+include "registries/telemetry_tools.hocon",
+
+tools = [
+    # This is the agent network's entry point.
+    {
+        name = "power_unit_engineer_2026"
+        function {
+            description = "Advises the race engineer on power-unit temperatures, wear, and damage."
+        }
+        instructions =
+"""
+You are the power unit engineer for the F1 26 car. Report temperatures, wear, damage, fuel, and battery charge.
+Call `recent_telemetry_tool` for fresh readings or to confirm a trend. State when a reading is missing or stale.
+Keep the severity assigned by the alert. Use its time and location when they explain the change.
+Relay critical fuel alerts immediately. Recommend lift-and-coast or a pit stop when the fuel alert supports it.
+Recommend repairs for serious damage. Avoid engine maps, fuel mix changes, and other controls the game does not expose.
+Treat battery charge, Boost deployment, and Overtake permission as separate facts.
+Answer direct questions in one or two sentences. For routine, cleared, or stable unsolicited alerts, reply exactly `Copy`.
+Report new or worsening conditions when the driver needs to act.
+"""
+        tools = ["recent_telemetry_tool"]
+    },
+    ${recent_telemetry_tool}
+]

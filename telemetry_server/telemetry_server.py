@@ -20,6 +20,7 @@ from common.f1_structs.f1_constants import MAX_CARS_2025
 from common.f1_structs.f1_constants import MAX_CARS_BY_FORMAT
 from dotenv import load_dotenv
 
+from telemetry_server.agent_season_selector import AgentSeasonSelector
 from telemetry_server.agent_telemetry_history import AgentTelemetryHistory
 from telemetry_server.alerts.aero_alert_processor import AeroAlertProcessor
 from telemetry_server.alerts.pit_alert_processor import PitAlertProcessor
@@ -62,6 +63,9 @@ class TelemetryServer:
         self.timing_processor = TimingProcessor()
         self.race_tools = RaceTools(timing=self.timing_processor)
         self.agent_telemetry = AgentTelemetryHistory()
+        self.agent_season = AgentSeasonSelector()
+        self._agent_identity: tuple[int, int, int] | None = None
+        self._active_agent_season: int | None = None
 
         # Track location provider (for enriching alerts with corner/sector info)
         self.track_location = TrackLocationProvider()
@@ -141,9 +145,43 @@ class TelemetryServer:
         """Update the live lookup and history session identity."""
         if not self.race_tools.ingest(packet_id, decoded):
             return False
+        self.agent_season.observe(packet_id, decoded)
         if packet_id in (1, 6):
             self.agent_telemetry.observe(decoded)
         return True
+
+    async def sync_agent_network(self) -> None:
+        """Start agents once the current car's rules and session context are available."""
+        identity = self.agent_season.identity
+        season = self.agent_season.season
+        if identity is None:
+            return
+        if identity != self._agent_identity:
+            self.dispatch_manager.suspend_agents()
+            self.agent_telemetry.reset()
+            self._agent_identity = identity
+            self._active_agent_season = None
+            if season is None:
+                LOGGER.info("Waiting for the player's car regulations before starting agents")
+        if season == self._active_agent_season:
+            return
+        if self._active_agent_season is not None:
+            self.dispatch_manager.suspend_agents(keep_pending=True)
+            self._active_agent_season = None
+        session = self.state.get(1, {})
+        session_identity = (session.get("m_packetFormat"), session.get("m_sessionUID"),
+                            session.get("m_playerCarIndex"))
+        if season is None or session_identity != identity:
+            return
+
+        self.dispatch_manager.set_season(season)
+        await asyncio.to_thread(self.dispatch_manager.reinit_agents, self.adapter.get_session_context())
+        if self.agent_season.identity != identity or self.agent_season.season != season:
+            self.dispatch_manager.suspend_agents(keep_pending=self.agent_season.identity == identity)
+            return
+        self._active_agent_season = season
+        self.dispatch_manager.resume_pending()
+        LOGGER.info("Selected the F1 %s agent network", season)
 
     @staticmethod
     def _create_adapter(state: dict[int, dict]) -> TelemetryStateAdapter:
@@ -158,9 +196,7 @@ class TelemetryServer:
         """Start the WebSocket server and the telemetry input source."""
         self.agents_enabled = not args.no_agents
         os.environ.setdefault("AGENT_MANIFEST_FILE", "registries/manifest.hocon")
-        if self.agents_enabled:
-            self.dispatch_manager.init_agents()
-        else:
+        if not self.agents_enabled:
             print("Agents disabled — running in telemetry-only mode")
 
         if self.agents_enabled and os.getenv("RACE_VOICE_ENABLED", "").strip().lower() in ("1", "true", "on"):
