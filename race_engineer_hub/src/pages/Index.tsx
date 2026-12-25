@@ -5,6 +5,7 @@ import { TyreAlertPanel } from "@/components/TyreAlertPanel";
 import { PuAlertPanel } from "@/components/PuAlertPanel";
 import { DamageAlertPanel } from "@/components/DamageAlertPanel";
 import { RaceEngineerPanel } from "@/components/RaceEngineerPanel";
+import { CoachingCue } from "@/components/CoachingCue";
 import { DriverRadioInput } from "@/components/DriverRadioInput";
 import { TrackMap } from "@/components/TrackMap";
 import { LapTimingPanel } from "@/components/LapTimingPanel";
@@ -31,6 +32,7 @@ const Index = () => {
   const { puAlerts: { alerts: puAlerts, activeCount: puActiveCount }, puReport } = usePowerUnitTelemetry();
   const { aeroAlerts: { alerts: aeroAlerts, activeCount: aeroActiveCount }, damageReport } = useAeroTelemetry();
   const raceEngineerReport = useRaceEngineerReport();
+  const cue = raceEngineerReport.coachingCue;
   const { timing, standings, lapCompleted } = useTimingData();
   const [detailedTyresOpen, setDetailedTyresOpen] = useState(false);
   const [driverMessages, setDriverMessages] = useState<ReportEntry[]>([]);
@@ -49,6 +51,7 @@ const Index = () => {
 
   return (
     <div className="h-screen overflow-hidden bg-background p-3 flex flex-col">
+      {cue && <CoachingCue key={cue.id} text={cue.text} remainingMs={cue.remainingMs} />}
       {/* Header */}
       <header className="flex items-center justify-between mb-3 pb-2 border-b border-border/50 shrink-0">
         <div className="flex items-center gap-3">

@@ -18,17 +18,11 @@ function formatSessionTime(seconds: number): string {
 export function DriverRadioInput({ onSend, onSessionReset }: DriverRadioInputProps) {
   const [message, setMessage] = useState("");
   const [voice, setVoice] = useState<{
-    available: boolean; input?: string; recording?: boolean; message?: string; wheelButton?: number;
+    available: boolean; recording?: boolean; message?: string; wheelButton?: number;
   }>({ available: false });
-  const inputRef = useRef<HTMLInputElement | null>(null);
   const prevSessionTime = useRef<number>(0);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimer = useRef<ReturnType<typeof setTimeout>>();
-
-  const sendTyping = useCallback((typing: boolean) => {
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ radioTyping: typing }));
-  }, []);
 
   useEffect(() => {
     let unmounted = false;
@@ -38,13 +32,11 @@ export function DriverRadioInput({ onSend, onSessionReset }: DriverRadioInputPro
       const ws = new WebSocket(WS_URL);
       wsRef.current = ws;
 
-      ws.onopen = () => sendTyping(document.hasFocus() && document.activeElement === inputRef.current);
-
       ws.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data);
           if (msg.voice) {
-            setVoice((previous) => previous.available === msg.voice.available && previous.input === msg.voice.input
+            setVoice((previous) => previous.available === msg.voice.available
               && previous.recording === msg.voice.recording && previous.message === msg.voice.message
               && previous.wheelButton === msg.voice.wheelButton
               ? previous : msg.voice);
@@ -68,19 +60,13 @@ export function DriverRadioInput({ onSend, onSessionReset }: DriverRadioInputPro
       ws.onerror = () => ws.close();
     }
 
-    const handleWindowBlur = () => sendTyping(false);
-    const handleWindowFocus = () => sendTyping(document.activeElement === inputRef.current);
-    window.addEventListener("blur", handleWindowBlur);
-    window.addEventListener("focus", handleWindowFocus);
     connect();
     return () => {
       unmounted = true;
-      window.removeEventListener("blur", handleWindowBlur);
-      window.removeEventListener("focus", handleWindowFocus);
       clearTimeout(reconnectTimer.current);
       wsRef.current?.close();
     };
-  }, [sendTyping, onSessionReset]);
+  }, [onSessionReset]);
 
   const send = useCallback(() => {
     const text = message.trim();
@@ -112,7 +98,7 @@ export function DriverRadioInput({ onSend, onSessionReset }: DriverRadioInputPro
         </h2>
         <span className="ml-auto text-[10px] text-muted-foreground" aria-live="polite">
           {voice.available
-            ? voice.recording ? "Listening…" : voice.input === "wheel" ? `Hold wheel button ${voice.wheelButton}` : "Hold T"
+            ? voice.recording ? "Listening…" : `Hold wheel button ${voice.wheelButton}`
             : voice.message || "Voice unavailable"}
         </span>
       </div>
@@ -121,13 +107,10 @@ export function DriverRadioInput({ onSend, onSessionReset }: DriverRadioInputPro
           FERNANDO &gt;
         </span>
         <input
-          ref={inputRef}
           type="text"
           value={message}
           onChange={(e) => setMessage(e.target.value)}
           onKeyDown={handleKeyDown}
-          onFocus={() => sendTyping(true)}
-          onBlur={() => sendTyping(false)}
           placeholder="Type a message to the race engineer..."
           className="flex-1 bg-secondary/50 border border-border/50 rounded px-3 py-2 text-[11px] text-card-foreground placeholder:text-muted-foreground/50 outline-none focus:border-primary/50 focus:ring-1 focus:ring-primary/30"
         />

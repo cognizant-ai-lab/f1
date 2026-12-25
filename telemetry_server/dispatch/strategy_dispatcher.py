@@ -1,24 +1,28 @@
 """Dispatch strategy questions and read live deployment data."""
 
 import asyncio
-from time import monotonic
+import logging
+from functools import partial
 from typing import Any
 from typing import Callable
 
+from openai import OpenAIError
+
+from telemetry_server.alerts.alert_utils import is_copy_ack
+from telemetry_server.deployment_coach import DeploymentCoach
+from telemetry_server.deployment_cue import DeploymentCue
 from telemetry_server.dispatch.base_agent_dispatcher import BaseAgentDispatcher
 from telemetry_server.dispatch.race_engineer_dispatcher import RaceEngineerDispatcher
 from telemetry_server.race_tools import RACE_LOOKUP_KEY
 from telemetry_server.race_tools import RaceTools
 
+LOGGER = logging.getLogger(__name__)
+
 
 class StrategyDispatcher(BaseAgentDispatcher):
-    """Forward strategy reports to the race engineer."""
+    """Route strategy reports and give timed deployment calls to the driver."""
 
     TRACK_LIMIT_DELAY = 0.5
-    STRAIGHT_MODE_LEAD = 3.0
-    MIN_STRAIGHT_MODE_LEAD = 1.7
-    RADIO_LEAD_ADJUSTMENT = 1.0
-    ZONE_MATCH_DISTANCE = 50.0
 
     def __init__(
         self, agent: Any, session_time_fn: Callable[[], float], race_engineer: RaceEngineerDispatcher,
@@ -28,63 +32,84 @@ class StrategyDispatcher(BaseAgentDispatcher):
         super().__init__(agent, self.TRACK_LIMIT_DELAY, "StrategyAgent", session_time_fn)
         self._race_engineer = race_engineer
         self._race_tools = race_tools
-        self._straight_mode_lap: int | None = None
-        self._straight_mode_window: tuple[object, float, float, float] | None = None
-        self._announced_zones: list[float] = []
+        self._deployment = DeploymentCoach()
+        self._deployment_task: asyncio.Task[None] | None = None
+        self._deployment_session_ended = False
 
-    def update_straight_mode(self, lap: int) -> None:
-        """Give one reminder per approaching Straight Mode zone when there is enough notice."""
-        approach = self._race_tools.straight_mode_approach()
-        if approach is None:
-            self._straight_mode_window = None
+    def observe_deployment(self, packet_id: int, packet: dict, playback_speed: float) -> None:
+        """Update timed reminders from live or recorded telemetry."""
+        event = packet.get("m_eventStringCode") if packet_id == 3 else None
+        retired = event == "RTMT" and packet.get("vehicleIdx") == packet.get("m_playerCarIndex")
+        if packet_id == 8 or event in ("SEND", "CHQF", "RDFL") or retired:
+            self._deployment_session_ended = True
+            self.stop_deployment()
             return
-        seconds, target, length = approach
-        if lap != self._straight_mode_lap:
-            self._straight_mode_lap = lap
-            cutoff = (lap - 1) * length - self.ZONE_MATCH_DISTANCE
-            self._announced_zones = [zone for zone in self._announced_zones if zone >= cutoff]
-        if not 0 < seconds <= self.STRAIGHT_MODE_LEAD:
-            self._straight_mode_window = None
+        if event in ("FLBK", "SSTA"):
+            self._deployment_session_ended = False
+            self._deployment.reset()
+        if self._deployment_session_ended or self.agent is None:
             return
-        now = monotonic()
-        window = self._straight_mode_window
-        if window is not None:
-            token, crossing, _, previous_target = window
-            if self._same_zone(previous_target, target):
-                self._straight_mode_window = (token, min(crossing, now + seconds), now + 0.5, previous_target)
-                return
-            self._straight_mode_window = None
-        if (seconds < self.MIN_STRAIGHT_MODE_LEAD
-                or any(self._same_zone(previous, target) for previous in self._announced_zones)):
+        if packet_id != 6 and (packet_id not in (1, 2, 7, 10, 16) or not self._deployment.has_active_cue()):
             return
-        token = object()
-        self._announced_zones.append(target)
-        self._straight_mode_window = (token, now + seconds, now + 0.5, target)
-
-        # Voice checks the same window before starting synthesis and during playback.
-        def still_ahead() -> bool:
-            current = self._straight_mode_window
-            if current is None:
-                return False
-            cue_token, crossing, fresh_until, _ = current
-            return cue_token is token and monotonic() < min(crossing, fresh_until)
-
-        spoken_seconds = max(1, round(seconds - self.RADIO_LEAD_ADJUSTMENT))
-        unit = "second" if spoken_seconds == 1 else "seconds"
-        self._race_engineer.announce_strategy_cue(
-            f"Switch on Straight Mode in {spoken_seconds} {unit}.", still_ahead,
+        cue = self._deployment.update(
+            self._race_tools.coaching_packets(), announce=packet_id == 6, playback_speed=playback_speed,
         )
+        if cue and (self._deployment_task is None or self._deployment_task.done()):
+            self._deployment_task = asyncio.create_task(self._deliver_deployment(cue))
 
-    @classmethod
-    def _same_zone(cls, first: float, second: float) -> bool:
-        """Match the same activation across small position changes."""
-        return abs(first - second) < cls.ZONE_MATCH_DISTANCE
+    async def _deliver_deployment(self, cue: DeploymentCue) -> None:
+        """Ask Strategy for one short call and deliver it while the cue is current."""
+        agent = self.agent
+        if (agent is None or self.in_flight or not self._deployment.can_start(cue)
+                or not self._race_engineer.can_speak_routine()):
+            return
+        countdown = self._deployment.driver_countdown(cue)
+        if countdown <= 0:
+            return
+        topics = {"flags": "What is the current flag status?"}
+        if cue.kind != "overtake":
+            topics["aero"] = "Which aero mode is available or active?"
+        if cue.kind in DeploymentCoach.OVERTAKE_KINDS:
+            topics["overtake"] = "Is Overtake available or active?"
+        readings = [f"Live {topic}: {self._race_tools.lookup(topic, question)}" for topic, question in topics.items()]
+        unit = "second" if countdown == 1 else "seconds"
+        prompt = (
+            f"From Telemetry: Timed deployment cue. {cue.text} {' '.join(readings)} "
+            f"Estimated countdown when the driver hears the call: {countdown} {unit}. "
+            "Use the supplied readings and countdown. Give one short call if actionable, or reply Copy."
+        )
+        self.in_flight = True
+        try:
+            response = await self._run_agent([prompt])
+        except (OpenAIError, OSError, RuntimeError):
+            LOGGER.warning("Timed deployment consultation failed", exc_info=True)
+            return
+        finally:
+            self.in_flight = False
+            if self.pending and self.batch_handle is None:
+                loop = asyncio.get_running_loop()
+                self.batch_handle = loop.call_later(0, lambda: asyncio.create_task(self.flush()))
+
+        if self.agent is not agent or not response or not self._race_engineer.can_speak_routine():
+            return
+        text = response.strip().removeprefix("To Driver:").strip()
+        if not text or is_copy_ack(text) or text.casefold().startswith("status:"):
+            return
+        if self._deployment.set_reply(cue, text):
+            self._race_engineer.announce_strategy_cue(text, partial(self._deployment.can_start, cue))
+
+    def deployment_cue(self) -> dict[str, str | int | float] | None:
+        """Return the current deployment message for the dashboard."""
+        return self._deployment.visible()
+
+    def stop_deployment(self) -> None:
+        """Invalidate the current deployment call when its input ends."""
+        self._deployment.cancel()
 
     def reset(self) -> None:
-        """Discard strategy updates and Straight Mode cues at a session reset."""
-        self._straight_mode_lap = None
-        self._straight_mode_window = None
-        self._announced_zones.clear()
+        """Discard strategy updates and deployment cues at a session reset."""
+        self._deployment.reset()
+        self._deployment_session_ended = False
         super().reset()
 
     def _tool_context(self) -> dict:
@@ -109,13 +134,13 @@ class StrategyDispatcher(BaseAgentDispatcher):
         else:
             self._race_engineer.queue([message])
 
-    def queue(self, messages: list[str], *, immediate: bool = False) -> None:
+    def queue(self, alert_texts: list[str], *, immediate: bool = False) -> None:
         """Dispatch new-lap checks immediately and batch close track-limit updates."""
-        if not messages:
+        if not alert_texts:
             return
         if self.telemetry_reports_fn:
-            self.telemetry_reports_fn(messages)
-        self.pending.extend(message for message in messages if message not in self.pending)
+            self.telemetry_reports_fn(alert_texts)
+        self.pending.extend(message for message in alert_texts if message not in self.pending)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + (0.0 if immediate else self.batch_delay)
         if self.batch_handle is not None:

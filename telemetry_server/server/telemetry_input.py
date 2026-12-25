@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from functools import partial
 from pathlib import Path
 from struct import error as StructError
 from typing import TYPE_CHECKING
@@ -92,6 +93,7 @@ class TelemetryInput:
                     server.dispatch_manager.dispatch_alerts(new_aero, new_tyre, new_pu)
         finally:
             listener.stop()
+            server.dispatch_manager.strategy.stop_deployment()
             if capture_session:
                 capture_session.close()
 
@@ -106,7 +108,10 @@ class TelemetryInput:
 
         LOGGER.info("Replaying %s (%sx)", filepath, speed)
 
-        session = ReplaySession(path, speed=speed, max_gap=max_gap, on_packet=server.observe_packet)
+        session = ReplaySession(
+            path, speed=speed, max_gap=max_gap,
+            on_packet=partial(server.observe_packet, replay_speed=speed),
+        )
         # Share the replay's state dict with the adapter
         server.state = session.state
         server.adapter = server._create_adapter(server.state)
@@ -144,6 +149,7 @@ class TelemetryInput:
                 server.dispatch_manager.dispatch_alerts(new_aero, new_tyre, new_pu)
         finally:
             session.stop()
+            server.dispatch_manager.strategy.stop_deployment()
             await replay_task
 
         LOGGER.info("Replay complete. Sent %s packets.", session.packets_received)
