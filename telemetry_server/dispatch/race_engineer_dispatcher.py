@@ -27,6 +27,8 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
     """
 
     BATCH_DELAY: float = 4.0  # longer window to batch multiple engineer reports
+    DRIVER_PREFIX = "From Fernando:"
+    SPECIALIST_PREFIXES = ("From Damage Engineer:", "From Tyres Engineer:", "From Power Unit Engineer:")
 
     def __init__(self, agent: Any, session_time_fn: Any) -> None:
         """Initialise the race engineer dispatcher.
@@ -45,41 +47,111 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
         self.specialist_readers_fn: Callable[[], dict] | None = None
         self._speech_callback: Callable[[str], None] | None = None
         self._timed_speech_callback: Callable[[str, Callable[[], bool]], None] | None = None
+        self._urgent_speech_callback: Callable[[str, Callable[[], bool]], None] | None = None
         self._voice_reply_callback: Callable[[str, int], None] | None = None
         self._active_voice_turn: int | None = None
         self._voice_pending: list[str] = []
+        self._voice_followup_turn: int | None = None
+        self._routine_generation = 0
+        self._driver_input_pending = False
+        self._answering_driver = False
+        self._player_retired = False
+        self._rewind_prompt: object | None = None
 
     def set_speech_callback(
         self, speak: Callable[[str], None] | None, speak_driver_reply: Callable[[str, int], None] | None,
         speak_timed: Callable[[str, Callable[[], bool]], None] | None = None,
+        speak_urgent: Callable[[str, Callable[[], bool]], None] | None = None,
     ) -> None:
         """Bind nonblocking audio output callbacks."""
         self._speech_callback = speak
         self._voice_reply_callback = speak_driver_reply
         self._timed_speech_callback = speak_timed
+        self._urgent_speech_callback = speak_urgent
+
+    def _waiting_for_specialist(self) -> bool:
+        """Keep the radio free while a specialist prepares a solicited reply."""
+        return self._voice_followup_turn is not None and any(
+            dispatcher.has_pending_work() for dispatcher, _ in self._specialist_dispatchers.values()
+        )
+
+    def _routine_radio_blocked(self) -> bool:
+        """Check whether a recovery state or a driver request has radio priority."""
+        return (
+            self._player_retired or self._rewind_prompt is not None or self._driver_input_pending
+            or self._answering_driver or self._waiting_for_specialist()
+            or any(message.startswith(self.DRIVER_PREFIX) for message in self.pending)
+        )
+
+    def _discard_routine_calls(self) -> None:
+        """Discard queued routine reports and silence the answer from any earlier routine call."""
+        self._routine_generation += 1
+        self.pending = [message for message in self.pending if message.startswith(self.DRIVER_PREFIX)]
+
+    def reset_radio_recovery(self) -> None:
+        """Clear the rewind prompt and retirement state after a session change or flashback."""
+        self._player_retired = False
+        self._rewind_prompt = None
+        self._discard_routine_calls()
+
+    def enter_retirement_standby(self) -> None:
+        """Quiet routine calls when the player retires."""
+        if not self._player_retired:
+            self._player_retired = True
+            self._rewind_prompt = None
+            self._discard_routine_calls()
+
+    def update_front_wing_rewind(self, destroyed: bool | None) -> None:
+        """Give the rewind prompt radio priority until recovery or a flashback."""
+        if destroyed is False:
+            self._rewind_prompt = None
+        if destroyed is not True or self._player_retired or self._rewind_prompt is not None:
+            return
+
+        token = object()
+        self._rewind_prompt = token
+        self._discard_routine_calls()
+        text = "Front wing destroyed. Use Flashback if available."
+        self.responses_log.append({
+            "text": f"To Driver: {text}", "time": format_session_time(self._session_time_fn()),
+        })
+        if self._urgent_speech_callback:
+            # A flashback or session change can clear the prompt during playback.
+            self._urgent_speech_callback(text, lambda: self._rewind_prompt is token)
 
     def announce_strategy_cue(self, text: str, still_current: Callable[[], bool]) -> None:
         """Show a strategy cue immediately and pass its time limit to the radio."""
+        if self._routine_radio_blocked():
+            return
         self.responses_log.append({
             "text": f"To Driver: {text}", "time": format_session_time(self._session_time_fn()),
         })
         if self._timed_speech_callback:
             self._timed_speech_callback(text, still_current)
 
+    def can_speak_routine(self) -> bool:
+        """Check if a routine Strategy call can use the radio."""
+        return not self._routine_radio_blocked()
+
     def begin_driver_turn(self, turn: int) -> None:
         """Invalidate any prior voice turn when the driver starts speaking."""
         self._active_voice_turn = turn
+        self._voice_followup_turn = None
+        self._driver_input_pending = True
         self._voice_pending.clear()
+        self._discard_routine_calls()
 
     def finish_driver_turn(self, turn: int, transcript: str) -> None:
         """Route a completed voice transcript through the existing agent network."""
-        if turn != self._active_voice_turn or not transcript.strip():
+        if turn != self._active_voice_turn:
             return
-        message = f"From Fernando: {transcript.strip()}"
-        self.queue([message], source="voice", voice_turn=turn)
-        if self.batch_handle is not None:
-            self.batch_handle.cancel()
-        self.batch_handle = asyncio.get_running_loop().call_later(0, lambda: asyncio.ensure_future(self.flush()))
+        self._driver_input_pending = False
+        if transcript.strip():
+            self.queue([f"{self.DRIVER_PREFIX} {transcript.strip()}"], source="voice", voice_turn=turn)
+        if self._has_pending():
+            if self.batch_handle is not None:
+                self.batch_handle.cancel()
+            self.batch_handle = asyncio.get_running_loop().call_later(0, lambda: asyncio.ensure_future(self.flush()))
 
     def _tool_context(self) -> dict:
         """Connect the race engineer to live lookups."""
@@ -133,15 +205,21 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
             return
         if self.telemetry_reports_fn:
             self.telemetry_reports_fn(messages)
-        pending = self.pending if voice_turn is None else self._voice_pending
-        pending.extend(messages)
-
         ts = format_session_time(self._session_time_fn())
         for msg in messages:
             alert = {"level": "info", "message": msg, "time": ts}
             if source == "voice":
                 alert["source"] = "voice"
             self.alerts_log.append(alert)
+
+        if voice_turn is not None:
+            self._voice_pending.extend(messages)
+        else:
+            if any(message.startswith(self.DRIVER_PREFIX) for message in messages):
+                self._discard_routine_calls()
+            elif self._routine_radio_blocked():
+                return
+            self.pending.extend(messages)
 
         if self.batch_handle is not None:
             self.batch_handle.cancel()
@@ -160,7 +238,7 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
     async def flush(self) -> None:
         """Dispatch driver turns apart from ordinary telemetry batches."""
         self.batch_handle = None
-        if self.agent is None or self.in_flight or not self._has_pending():
+        if self.agent is None or self.in_flight or self._driver_input_pending or not self._has_pending():
             return
 
         voice_turn = self._active_voice_turn if self._voice_pending else None
@@ -169,13 +247,19 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
         else:
             batch, self._voice_pending = self._voice_pending, []
 
+        driver_question = any(message.startswith(self.DRIVER_PREFIX) for message in batch)
+        driver_reply = voice_turn is not None or driver_question
+        self._answering_driver = driver_reply
         self.in_flight = True
         agent = self.agent
         generation = self._reset_generation
+        routine_generation = self._routine_generation
         try:
             response = await self._run_agent(batch)
             response_is_current = self.agent is agent and generation == self._reset_generation
-            if response_is_current and (voice_turn is None or self._is_current_turn(voice_turn)):
+            routine_is_current = routine_generation == self._routine_generation and not self._routine_radio_blocked()
+            if (response_is_current and (driver_reply or routine_is_current)
+                    and (voice_turn is None or self._is_current_turn(voice_turn))):
                 if response and is_copy_ack(response) and voice_turn is not None:
                     response = "To Fernando: Copy."
                 if response and not is_copy_ack(response):
@@ -186,6 +270,7 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
             print(f"RaceEngineerAgent error: {exc}")
         finally:
             self.in_flight = False
+            self._answering_driver = False
 
         if self._has_pending():
             await self.flush()
@@ -226,14 +311,23 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
                 dispatcher, alerts_log = specialist
                 prefixed = f"From Race Engineer: {message.strip()}"
                 alerts_log.append({"level": "info", "message": prefixed, "time": timestamp})
-                if voice_turn is None:
+                if voice_turn is None and target != "To Tyres Engineer":
                     dispatcher.queue([prefixed])
                 else:
                     calls.append((dispatcher, prefixed, target.removeprefix("To ")))
 
-        if voice_turn is None or not calls:
+        if not calls:
             return
-        is_current = partial(self._is_current_turn, voice_turn)
+        if voice_turn is not None:
+            self._voice_followup_turn = voice_turn
+        generation = self._reset_generation
+
+        def is_current() -> bool:
+            """Check that the specialist reply still belongs to the current request."""
+            return generation == self._reset_generation and (
+                voice_turn is None or self._is_current_turn(voice_turn)
+            )
+
         replies: dict[int, str | None] = {}
 
         # Continue the same driver turn once all its specialist calls finish.
@@ -242,6 +336,8 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
                 return
             replies[index] = f"From {name}: {response}" if response and not is_copy_ack(response) else None
             if len(replies) == len(calls):
+                if voice_turn is not None:
+                    self._voice_followup_turn = None
                 messages = [reply for index in range(len(calls)) if (reply := replies.get(index))]
                 if messages:
                     self.queue(messages, voice_turn=voice_turn)
@@ -283,4 +379,8 @@ class RaceEngineerDispatcher(BaseAgentDispatcher):
         self.alerts_log.clear()
         self.responses_log.clear()
         self._voice_pending.clear()
+        self._voice_followup_turn = None
         self._active_voice_turn = None
+        self._driver_input_pending = False
+        self._answering_driver = False
+        self._routine_generation += 1

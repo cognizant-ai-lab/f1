@@ -11,11 +11,19 @@ export interface RaceEngineerReport {
   alerts: Alert[];
 }
 
+interface DeploymentCue {
+  id: number;
+  text: string;
+  remainingMs: number;
+}
+
 const WS_URL = "ws://localhost:8765";
 const RECONNECT_INTERVAL_MS = 2000;
 
-export function useRaceEngineerReport(): RaceEngineerReport {
+export function useRaceEngineerReport(): RaceEngineerReport & { coachingCue: DeploymentCue | null } {
   const [report, setReport] = useState<RaceEngineerReport>({ responses: [], alerts: [] });
+  const [coachingCue, setCoachingCue] = useState<DeploymentCue | null>(null);
+  const lastCueId = useRef<number | null>(null);
   const lastResponseCount = useRef<number>(0);
   const lastAlertCount = useRef<number>(0);
   const wsRef = useRef<WebSocket | null>(null);
@@ -34,6 +42,12 @@ export function useRaceEngineerReport(): RaceEngineerReport {
         try {
           const msg = JSON.parse(event.data);
           if (msg.raceEngineerReport) {
+            const cue: DeploymentCue | null = msg.coachingCue ?? null;
+            const cueId = cue?.id ?? null;
+            if (cueId !== lastCueId.current) {
+              lastCueId.current = cueId;
+              setCoachingCue(cue);
+            }
             const re = msg.raceEngineerReport;
             const serverResponses: RaceEngineerReportEntry[] = re.responses ?? [];
             const serverAlerts: Alert[] = re.alerts ?? [];
@@ -63,6 +77,8 @@ export function useRaceEngineerReport(): RaceEngineerReport {
 
       ws.onclose = () => {
         if (!unmounted) {
+          lastCueId.current = null;
+          setCoachingCue(null);
           reconnectTimer.current = setTimeout(connect, RECONNECT_INTERVAL_MS);
         }
       };
@@ -81,5 +97,5 @@ export function useRaceEngineerReport(): RaceEngineerReport {
     };
   }, []);
 
-  return report;
+  return { ...report, coachingCue };
 }

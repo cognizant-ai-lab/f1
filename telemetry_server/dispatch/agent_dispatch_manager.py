@@ -156,7 +156,10 @@ class AgentDispatchManager:
         ]
         lead = (RaceEngineerAgent.AGENT_NETWORK_NAME, RaceEngineerAgent, self.race_engineer)
         if self._season == 2025:
-            return [(cls.__name__, cls, dispatcher) for _, cls, dispatcher in (*specialists, lead)]
+            legacy = [(cls.__name__, cls, dispatcher) for _, cls, dispatcher in (*specialists, lead)]
+            # The standalone Strategy session also reads legacy DRS telemetry.
+            strategy = partial(EngineerAgent, "strategy_engineer_2026", keep_history=False)
+            return [*legacy, ("strategy_engineer", strategy, self.strategy)]
 
         roles: list[tuple[str, BaseAgentDispatcher]] = [(role, dispatcher) for role, _, dispatcher in specialists]
         roles.append(("strategy_engineer", self.strategy))

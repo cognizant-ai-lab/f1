@@ -1,6 +1,7 @@
 """Check car-regulation selection and the native 2026 agent network."""
 
 import asyncio
+import json
 import struct
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,6 +13,7 @@ from unittest.mock import Mock
 from unittest.mock import patch
 
 import pytest
+from common.f1_capture.binary_writer import BinaryWriter
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.messages import ToolMessage
@@ -233,7 +235,7 @@ class TestAgentNetwork2026(TestCase):
 
         asyncio.run(drive())
 
-    def test_flashback_cancels_the_old_lap_reminder(self):
+    def test_flashback_cancels_the_old_lap_check(self):
         async def drive():
             server = TelemetryServer()
             manager = server.dispatch_manager
@@ -252,6 +254,22 @@ class TestAgentNetwork2026(TestCase):
             manager.strategy.reset()
 
         asyncio.run(drive())
+
+    def test_actionable_tyre_alert_goes_directly_to_radio(self) -> None:
+        """Deliver tyre advice without asking the Race Engineer to rewrite it."""
+        manager = TelemetryServer().dispatch_manager
+        tyres = manager.tyres
+        engineer = manager.race_engineer
+        radio = Mock()
+        engineer.set_speech_callback(None, None, radio)
+        engineer.queue = Mock()
+        tyres._on_response("Action: Stay off the kerbs to cool the fronts.")
+        self.assertEqual(tyres.response, "Stay off the kerbs to cool the fronts.")
+        radio.assert_called_once()
+        self.assertEqual(radio.call_args.args[0], tyres.response)
+        engineer.queue.assert_not_called()
+        tyres._on_response("Status: Tyres stable.")
+        radio.assert_called_once()
 
     def test_flashback_discards_an_inflight_strategy_reply(self) -> None:
         """Prevent a response from the abandoned lap reaching the race engineer."""
@@ -290,122 +308,174 @@ class TestAgentNetwork2026(TestCase):
         self.assertFalse(manager.race_engineer.pending)
         self.assertIsNone(manager.strategy.response)
 
-    def test_lap_reminder_reaches_race_engineer_and_speech(self):
+    def test_tactical_report_reaches_race_engineer_and_speech(self):
         async def drive():
             manager = TelemetryServer().dispatch_manager
             received = []
             manager.race_engineer.agent = SimpleNamespace(
                 conversation_state=None,
-                process_messages=lambda messages: received.extend(messages) or "To Fernando: Overtake is off.",
+                process_messages=lambda messages: (
+                    received.extend(messages) or "To Fernando: Surface water is rising."
+                ),
             )
             speak = Mock()
             manager.race_engineer.set_speech_callback(speak, Mock())
-            manager.strategy._on_response("Lap reminder: Overtake is off.")
+            manager.strategy._on_response("Surface water is rising.")
             manager.race_engineer.batch_handle.cancel()
             await manager.race_engineer.flush()
-            self.assertEqual(received, ["From Strategy Engineer: Lap reminder: Overtake is off."])
-            speak.assert_called_once_with("Overtake is off.")
+            self.assertEqual(received, ["From Strategy Engineer: Surface water is rising."])
+            speak.assert_called_once_with("Surface water is rising.")
             self.assertTrue(manager.race_engineer.responses_log[-1].get("text").startswith("To Fernando:"))
 
         asyncio.run(drive())
 
-    def test_straight_mode_reminder_uses_live_approach_once_per_zone(self):
-        """Use the real strategy and radio path with a simulated activation countdown."""
-
-        async def drive():
+    def test_straight_mode_call_goes_to_strategy_once_per_zone(self) -> None:
+        """Check the live countdown, radio destination, expiry, and zone deduplication."""
+        # Keep the production packet and dispatcher paths while substituting the agent and audio.
+        async def drive() -> None:
+            """Feed one live Straight Mode approach and check the reply."""
             server = TelemetryServer()
             manager = server.dispatch_manager
-            manager.set_season(2026)
-            manager.strategy.agent = Mock()
+            strategy = manager.strategy
+            agent = Mock()
+            manager.reinit_agents = Mock(side_effect=lambda _context: strategy.reinit(agent))
+            reply = "Straight Mode in one second, if enabled."
+            strategy._run_agent = AsyncMock(return_value=reply)
+            manager.race_engineer._run_agent = AsyncMock()
             timed_speech = Mock()
             manager.race_engineer.set_speech_callback(Mock(), Mock(), timed_speech)
             header = {"m_packetFormat": 2026, "m_sessionUID": 1, "m_playerCarIndex": 0, "m_sessionTime": 5.0}
-            server.store_packet(
-                1,
-                {
-                    **header,
-                    "m_sessionType": 10,
-                    "m_safetyCarStatus": 0,
-                    "m_weather": 0,
-                    "m_trackLength": 5000,
-                },
-            )
-            server.store_packet(7, {**header, "m_carStatusData": [{"m_vehicleFIAFlags": 0}]})
+            server.store_packet(1, {
+                **header, "m_sessionType": 10, "m_safetyCarStatus": 0, "m_weather": 0,
+                "m_trackLength": 5000, "m_DRSAssist": 0,
+            })
+            server.store_packet(7, {**header, "m_carStatusData": [{"m_vehicleFIAFlags": 1}]})
+            server.store_packet(10, {**header, "m_carDamageData": [{"m_drsFault": 0}]})
             aero = {"m_2026Regulations": 1, "m_activeAeroMode": 0, "m_activeAeroAvailable": 0}
+            server.store_packet(16, {**header, "m_carTelemetry2Data": [aero]})
+            await server.sync_agent_network()
 
-            # Send the same packet types used by the telemetry input during a live lap.
-            speed_kph = 216
-            metres_per_second = int(speed_kph / 3.6)
-            call_distance = 3 * metres_per_second
-            early_distance = 4 * metres_per_second
-            late_distance = metres_per_second
-
-            def approach(lap_number: int, distance: int, *, position: float = 100.0, available: int = 0) -> None:
-                lap = {
-                    "m_currentLapNum": lap_number,
-                    "m_resultStatus": 2,
-                    "m_driverStatus": 1,
-                    "m_pitStatus": 0,
-                    "m_lapDistance": position,
-                }
+            # Apply a complete group of telemetry packets for each position.
+            def approach(distance: int, *, position: float = 100.0) -> None:
+                """Move the player to a point before a Straight Mode zone."""
+                lap = {"m_currentLapNum": 1, "m_resultStatus": 2, "m_driverStatus": 1,
+                       "m_pitStatus": 0, "m_lapDistance": position}
                 server.store_packet(2, {**header, "m_lapData": [lap]})
-                server.store_packet(
-                    16,
-                    {
-                        **header,
-                        "m_carTelemetry2Data": [
-                            {**aero, "m_activeAeroActivationDistance": distance, "m_activeAeroAvailable": available},
-                        ],
-                    },
-                )
-                server.store_packet(6, {**header, "m_carTelemetryData": [{"m_speed": speed_kph}]})
-                server.message_builder._update_strategy(server.state)
+                server.store_packet(16, {**header, "m_carTelemetry2Data": [
+                    {**aero, "m_activeAeroActivationDistance": distance},
+                ]})
+                server.store_packet(6, {**header, "m_carTelemetryData": [{"m_speed": 216}]})
 
-            with patch("telemetry_server.dispatch.strategy_dispatcher.monotonic", return_value=0.0) as clock:
-                approach(1, early_distance)
-                timed_speech.assert_not_called()
-                approach(1, late_distance)
-                timed_speech.assert_not_called()
-                approach(1, call_distance)
-                cue, still_current = timed_speech.call_args.args
-                self.assertEqual(cue, "Switch on Straight Mode in 2 seconds.")
-                self.assertTrue(still_current())
-                self.assertEqual(manager.race_engineer.responses_log[-1].get("text"), f"To Driver: {cue}")
-                approach(1, 0, available=1)
-                self.assertFalse(still_current())
-                clock.return_value = 4.0
-                approach(1, call_distance)
-                timed_speech.assert_called_once()
-                server.store_packet(7, {**header, "m_carStatusData": [{"m_vehicleFIAFlags": 3}]})
-                approach(1, call_distance, position=1100.0)
-                timed_speech.assert_called_once()
-                server.store_packet(7, {**header, "m_carStatusData": [{"m_vehicleFIAFlags": 1}]})
-                approach(1, call_distance, position=1100.0)
-                self.assertEqual(timed_speech.call_count, 2)
-                clock.return_value = 8.0
-                approach(1, call_distance, position=2200.0)
-                self.assertEqual(timed_speech.call_count, 3)
-                clock.return_value = 60.0
-                approach(2, call_distance)
-                self.assertEqual(timed_speech.call_count, 4)
+            for distance in (360, 290):
+                approach(distance)
+                await asyncio.sleep(0)
+                strategy._run_agent.assert_not_awaited()
+            approach(315)
+            await asyncio.sleep(0)
+            strategy._run_agent.assert_awaited_once()
+            message, = strategy._run_agent.await_args.args[0]
+            self.assertIn("From Telemetry: Timed deployment cue. Straight Mode activation line ahead.", message)
+            self.assertIn("Estimated countdown when the driver hears the call: 1 second.", message)
+            manager.race_engineer._run_agent.assert_not_awaited()
+            cue, still_current = timed_speech.call_args.args
+            self.assertEqual(cue, reply)
+            self.assertTrue(still_current())
+            self.assertEqual(manager.race_engineer.responses_log[-1].get("text"), f"To Driver: {cue}")
 
-                # The next activation is 150 metres into lap 3.
-                clock.return_value = 115.0
-                approach(2, call_distance, position=4970.0)
-                _, across_line = timed_speech.call_args.args
-                self.assertEqual(timed_speech.call_count, 5)
-                clock.return_value = 115.8
-                approach(3, 130, position=20.0)
-                self.assertTrue(across_line())
-                self.assertEqual(timed_speech.call_count, 5)
-
-                approach(3, 0, position=20.0, available=1)
-                self.assertFalse(across_line())
-                approach(3, 130, position=20.0)
-                self.assertEqual(timed_speech.call_count, 5)
-            manager.strategy.reset()
+            approach(0)
+            self.assertFalse(still_current())
+            approach(315)
+            await asyncio.sleep(0)
+            timed_speech.assert_called_once()
+            server.store_packet(7, {**header, "m_carStatusData": [{"m_vehicleFIAFlags": 3}]})
+            approach(315, position=1100)
+            await asyncio.sleep(0)
+            timed_speech.assert_called_once()
+            server.store_packet(7, {**header, "m_carStatusData": [{"m_vehicleFIAFlags": 1}]})
+            approach(315, position=1100)
+            await asyncio.sleep(0)
+            self.assertEqual(timed_speech.call_count, 2)
 
         asyncio.run(drive())
+
+    def test_recorded_deployment_calls_reach_strategy(self) -> None:
+        """Check DRS, Straight Mode, and Overtake from binary captures."""
+        for year, mode, speed in ((2025, "DRS", 1.0), (2026, "Straight Mode", 2.0), (2026, "Overtake", 1.0)):
+            with self.subTest(year=year, mode=mode, speed=speed):
+                self._check_recorded_deployment_call(year, mode, speed)
+
+    def _check_recorded_deployment_call(self, year: int, mode: str, speed: float) -> None:
+        """Replay a saved approach through the normal telemetry input."""
+        server = TelemetryServer()
+        server.agents_enabled = True
+        manager = server.dispatch_manager
+        strategy = manager.strategy
+        manager.reinit_agents = Mock(side_effect=lambda _context: strategy.reinit(Mock()))
+        server.websocket_server.broadcast = AsyncMock()
+        timed_speech = Mock()
+        urgent_speech = Mock()
+        manager.race_engineer.set_speech_callback(None, None, timed_speech, urgent_speech)
+        manager.race_engineer._run_agent = AsyncMock()
+        reply = f"{mode} in one second."
+        strategy._run_agent = AsyncMock(return_value=reply)
+        modern = year == 2026
+
+        # Encode valid session and player telemetry datagrams for this capture.
+        def frame(kind: int, size: int) -> bytearray:
+            """Write the common packet header for the recorded driver."""
+            wire = bytearray(size)
+            struct.pack_into("<HBBBBBQfIIBB", wire, 0, year, year % 100, 1, 0, 1, kind, 1, 3.0, 1, 1, 0, 255)
+            return wire
+
+        session = frame(1, 926 if modern else 753)
+        struct.pack_into("<HB", session, 33, 5000, 15)
+        session[709] = 1  # The recorded session has Flashbacks enabled.
+        lap = frame(2, 1399 if modern else 1285)
+        struct.pack_into("<f", lap, 49, 400)
+        struct.pack_into("<BBB", lap, 72, 0, 4, 2)
+        status = frame(7, 1445 if modern else 1239)
+        status[57] = 1
+        distance = round(315 * speed)
+        if not modern:
+            struct.pack_into("<BH", status, 51, 1, distance)
+        car = frame(6, 1448 if modern else 1352)
+        struct.pack_into("<H", car, 29, 216)
+        damage = frame(10, 1133 if modern else 1041)
+        damage[57] = 100  # The recording includes a destroyed front wing.
+        capture = self.tmp_path / f"{mode}.f1bin"
+        context_frames = [session, lap, status, damage]
+        if modern:
+            extra = frame(16, 269)
+            aero_distance = distance if mode == "Straight Mode" else 0
+            overtake_distance = distance if mode == "Overtake" else 0
+            struct.pack_into("<BBHBBHBB", extra, 29, 0, 0, aero_distance, 1, 0, overtake_distance, 1, 0)
+            context_frames.append(extra)
+        with BinaryWriter(capture) as writer:
+            # Load the correct agent before the timed approach and keep the recording active after the call.
+            for timestamp in (1, 500_000_001, 750_000_001, 1_000_000_001):
+                for wire in context_frames:
+                    writer.write(wire, timestamp_ns=timestamp)
+                if timestamp > 1:
+                    writer.write(car, timestamp_ns=timestamp)
+
+        asyncio.run(server.telemetry_input.f1bin_replay(str(capture), speed=speed))
+
+        strategy._run_agent.assert_awaited_once()
+        manager.race_engineer._run_agent.assert_not_awaited()
+        message, = strategy._run_agent.await_args.args[0]
+        self.assertIn(f"From Telemetry: Timed deployment cue. {mode}", message)
+        self.assertIn("Estimated countdown when the driver hears the call: 1 second.", message)
+        if mode == "Overtake":
+            self.assertIn("Live overtake: Overtake is available.", message)
+        timed_speech.assert_called_once()
+        urgent_speech.assert_not_called()
+        call_text, still_current = timed_speech.call_args.args
+        self.assertEqual(call_text, reply)
+        self.assertFalse(still_current())
+        self.assertTrue(any(
+            (json.loads(call.args[0]).get("coachingCue") or {}).get("text") == reply
+            for call in server.websocket_server.broadcast.await_args_list
+        ))
 
     def test_suspended_network_discards_inflight_response(self):
         manager = TelemetryServer().dispatch_manager
