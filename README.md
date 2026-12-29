@@ -212,3 +212,16 @@ The server detects common wheel names.
 If it does not detect your wheel, set `RACE_WHEEL_DEVICE_ID` to its zero-based Windows joystick ID.
 If the default microphone is unavailable, set `RACE_MIC_DEVICE` to an input device index or name.
 The microphone records only while you hold push-to-talk.
+
+### macOS permissions
+
+The telemetry server uses Core Graphics to read the physical T key.
+You do not need `sudo`.
+
+1. Open **System Settings → Privacy & Security → Input Monitoring**.
+2. Enable the app that runs the telemetry server, such as Terminal, iTerm, or Visual Studio Code.
+3. Under **Privacy & Security → Microphone**, enable the same app.
+   If the app does not appear, allow microphone access when macOS asks.
+4. Quit and reopen the app.
+5. Activate the virtual environment and run your telemetry replay again.
+6. When Driver Radio shows **Hold T**, hold T to speak. Release T to send your message.
