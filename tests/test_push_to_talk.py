@@ -101,6 +101,7 @@ class TestPushToTalk(TestCase):
         try:
             voice = VoiceIO(Mock(), loop)
             with (
+                patch.object(sys, "platform", "linux"),
                 patch.dict(sys.modules, {"keyboard": keyboard, "sounddevice": sounddevice}),
                 patch("telemetry_server.voice_io.MicrophoneSettings.select", return_value=(0, 16000, 1)),
                 patch("telemetry_server.voice_io.threading.Thread"),
@@ -114,6 +115,25 @@ class TestPushToTalk(TestCase):
                 keyboard.unhook.assert_called_once_with("t-hook")
         finally:
             loop.close()
+
+    def test_mac_key_transitions(self) -> None:
+        """Ignore repeated polls while the driver holds T."""
+        from telemetry_server.mac_push_to_talk import MacPushToTalk
+
+        callback = Mock()
+        with patch("ctypes.CDLL") as library, patch("threading.Thread") as thread, patch("threading.Event") as event:
+            event.return_value.wait.side_effect = [False, False, False, True]
+            library.return_value.CGEventSourceKeyState.side_effect = [True, True, False]
+            listener = MacPushToTalk(callback)
+            library.return_value.CGPreflightListenEventAccess.return_value = False
+            with self.assertRaisesRegex(PermissionError, "Input Monitoring"):
+                listener.start()
+            thread.return_value.start.assert_not_called()
+            library.return_value.CGPreflightListenEventAccess.return_value = True
+            listener.start()
+            thread.call_args.kwargs.get("target")()
+            listener.stop()
+            self.assertEqual([entry.args[0].event_type for entry in callback.call_args_list], ["down", "up"])
 
     def test_keyboard_ptt_is_used_without_a_wheel_and_blocked_while_typing(self):
         loop = asyncio.new_event_loop()

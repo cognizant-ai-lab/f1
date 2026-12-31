@@ -7,6 +7,7 @@ import ctypes
 import logging
 import os
 import queue
+import sys
 import threading
 from contextlib import ExitStack
 from functools import partial
@@ -20,6 +21,7 @@ from telemetry_server.duplex_turn import MAX_RECORDING_SECONDS
 from telemetry_server.duplex_turn import SAMPLE_RATE as LIVE_OUTPUT_RATE
 from telemetry_server.duplex_turn import DuplexTurn
 from telemetry_server.joystick_capabilities import JoystickCapabilities
+from telemetry_server.mac_push_to_talk import MacPushToTalk
 from telemetry_server.microphone_settings import MicrophoneSettings
 from telemetry_server.pcm_resampler import PcmResampler
 from telemetry_server.wheel_controls import WheelControls
@@ -87,13 +89,11 @@ class VoiceIO:
             LOGGER.warning("GPT-Live radio unavailable: OPENAI_API_KEY is missing.")
             return False
         try:
-            import keyboard
             import sounddevice
         except ImportError as exc:
             self._status_message = "Install the voice requirements"
             LOGGER.warning("Voice dependency unavailable (%s). Install requirements-voice.txt.", exc)
             return False
-        self._keyboard = keyboard
         self._sd = sounddevice
         self._audio_error = getattr(sounddevice, "PortAudioError", OSError)
 
@@ -105,12 +105,21 @@ class VoiceIO:
             return False
 
         try:
-            self._ptt_key_hook = keyboard.hook_key(
-                WheelControls.KEYBOARD_PTT_KEY.lower(), self._on_keyboard_ptt, suppress=False,
-            )
+            if sys.platform == "darwin":
+                listener = MacPushToTalk(self._on_keyboard_ptt)
+                listener.start()
+                self._ptt_key_hook = listener
+            else:
+                import keyboard
+
+                self._keyboard = keyboard
+                self._ptt_key_hook = keyboard.hook_key(
+                    WheelControls.KEYBOARD_PTT_KEY.lower(), self._on_keyboard_ptt, suppress=False,
+                )
         except (OSError, RuntimeError, ValueError, ImportError) as exc:
             LOGGER.warning("Could not register %s for push-to-talk: %s", WheelControls.KEYBOARD_PTT_KEY, exc)
             if os.name != "nt":
+                self._status_message = str(exc)
                 return False
         self._voice = os.getenv("RACE_LIVE_VOICE", "marin")
 
@@ -138,7 +147,10 @@ class VoiceIO:
         if self._wheel_worker is not None:
             self._wheel_worker.join(timeout=2)
             self._wheel_worker = None
-        if self._keyboard is not None and self._ptt_key_hook is not None:
+        if self._ptt_key_hook is not None and self._keyboard is None:
+            self._ptt_key_hook.stop()
+            self._ptt_key_hook = None
+        elif self._keyboard is not None and self._ptt_key_hook is not None:
             try:
                 self._keyboard.unhook(self._ptt_key_hook)
             except (OSError, RuntimeError, ValueError, KeyError) as exc:
