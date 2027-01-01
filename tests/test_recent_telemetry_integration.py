@@ -219,7 +219,7 @@ class TestRecentTelemetryIntegration(TestCase):
         tools = RaceTools()
         self.assertIn("F on the keyboard", tools.lookup("aero_control", "Which key?"))
         self.assertIn("M on the keyboard", tools.lookup("overtake_control", "Which key?"))
-        self.assertIn("T on the keyboard", tools.lookup("wheel", "What is the radio key?"))
+        self.assertIn("wheel button 3", tools.lookup("wheel", "What is the radio key?"))
         self.assertIn("Num 0 on the keyboard", tools.lookup("wheel", "How do I open the MFD?"))
         self.assertIsNone(tools.lookup("wheel", "Where is button 8?"))
         monkeypatch.setenv("F1_WHEEL_BINDINGS_FILE", str(Path("registries/wheel_bindings.example.md").resolve()))

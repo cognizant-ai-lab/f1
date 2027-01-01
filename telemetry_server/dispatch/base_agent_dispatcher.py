@@ -154,6 +154,10 @@ class BaseAgentDispatcher:
         self.response = response
         self.response_time = format_session_time(self._session_time_fn())
 
+    def has_pending_work(self) -> bool:
+        """Return whether the dispatcher is processing or waiting to process messages."""
+        return self.in_flight or bool(self.pending)
+
     def reset(self) -> None:
         """Clear queued work and invalidate any response still in flight."""
         self._reset_generation += 1

@@ -221,6 +221,7 @@ class MessageBuilder:
                 "responses": self._dispatch.race_engineer.responses_log,
                 "alerts": self._dispatch.race_engineer.alerts_log,
             },
+            "coachingCue": self._dispatch.strategy.deployment_cue(),
             "marshalZones": marshal_zones,
             "sectorBoundaries": sector_boundaries,
             "playerDrs": {
@@ -255,15 +256,14 @@ class MessageBuilder:
         if identity != self._strategy_identity or (
             self._strategy_session_time is not None and session_time < self._strategy_session_time
         ):
-            self._dispatch.strategy.reset()
+            if self._strategy_identity is not None:
+                self._dispatch.strategy.reset()
             self._strategy_identity = identity
             self._strategy_lap = None
             self._strategy_invalid = False
             self._strategy_warnings = 0
         self._strategy_session_time = session_time
         lap = data.get("m_currentLapNum")
-        if lap:
-            self._dispatch.strategy.update_straight_mode(lap)
         invalid = bool(data.get("m_currentLapInvalid", 0))
         warnings = data.get("m_cornerCuttingWarnings", 0)
         messages = []
@@ -275,7 +275,7 @@ class MessageBuilder:
         if new_lap:
             messages.append(
                 f"From Telemetry: Per-lap strategy check. Lap {lap}, "
-                f"position P{data.get('m_carPosition', '?')}. Check Overtake."
+                f"position P{data.get('m_carPosition', '?')}."
             )
         self._strategy_lap, self._strategy_invalid, self._strategy_warnings = lap, invalid, warnings
         if messages:

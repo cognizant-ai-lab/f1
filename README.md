@@ -202,13 +202,11 @@ For setup instructions, see the [Neuro SAN Studio Observability docs](https://gi
 
 Install the optional dependencies with `python -m pip install -r requirements-voice.txt`.
 Set `RACE_VOICE_ENABLED=true` and `OPENAI_API_KEY` in `.env` to enable push-to-talk.
-Hold T to talk when you use a keyboard or game controller.
-When the server detects a wheel on Windows, hold wheel button 3 instead.
-Release the control to send your message.
-Each hold captures up to 15 seconds and sends the audio to GPT-Live-1.2.
-The race engineer replies through GPT-Live-1.2 with Marin as the default voice.
+On Windows, hold wheel button 3 to talk. Release the button to send your message.
+Each hold captures up to 15 seconds and sends the audio to GPT-Live 1.1.
+The race engineer replies through GPT-Live 1.1 with Marin as the default voice.
 
-The server detects common wheel names.
-If it does not detect your wheel, set `RACE_WHEEL_DEVICE_ID` to its zero-based Windows joystick ID.
+The server scans Windows joystick slots and recognizes Fanatec wheels by vendor ID.
+Set `RACE_WHEEL_DEVICE_ID` to include an additional zero-based joystick slot.
 If the default microphone is unavailable, set `RACE_MIC_DEVICE` to an input device index or name.
 The microphone records only while you hold push-to-talk.

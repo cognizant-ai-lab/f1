@@ -11,7 +11,6 @@ logger = logging.getLogger(__name__)
 class WheelControls:
     """Look up controls in the active Markdown table."""
 
-    KEYBOARD_PTT_KEY = "T"
     _DEFAULT_PROFILE = Path(__file__).resolve().parents[1] / "registries" / "keyboard_bindings.md"
 
     PTT_BUTTON = 3
@@ -39,9 +38,8 @@ class WheelControls:
         """Look up the physical input or action requested through the wheel tool."""
         question = transcript.lower().replace("’", "'")
         words = f" {cls._words(question)} "
-        if any(phrase in words for phrase in (" push to talk ", " ptt ", " talk to the engineer ")):
-            return (f"When voice is enabled, hold {cls.KEYBOARD_PTT_KEY} on the keyboard "
-                    f"or button {cls.PTT_BUTTON} on a detected wheel. Release to send.")
+        if any(phrase in words for phrase in (" push to talk ", " ptt ", " talk to the engineer ", " radio ")):
+            return f"Hold wheel button {cls.PTT_BUTTON} to speak, then release it to send."
         profile = os.environ.get("F1_WHEEL_BINDINGS_FILE", "").strip()
         path = Path(profile) if profile else cls._DEFAULT_PROFILE
         try:

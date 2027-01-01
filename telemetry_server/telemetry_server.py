@@ -65,6 +65,7 @@ class TelemetryServer:
         self.agent_telemetry = AgentTelemetryHistory()
         self.agent_season = AgentSeasonSelector()
         self._agent_identity: tuple[int, int, int] | None = None
+        self._recovery_identity: tuple[int, int, int] | None = None
         self._active_agent_season: int | None = None
 
         # Track location provider (for enriching alerts with corner/sector info)
@@ -114,7 +115,6 @@ class TelemetryServer:
             port=WS_PORT,
             message_builder=self.message_builder,
             dispatch_manager=self.dispatch_manager,
-            voice_io_fn=lambda: self.voice_io,
         )
 
         # Telemetry input (UDP / replay)
@@ -141,14 +141,48 @@ class TelemetryServer:
             if 0 <= car_idx < max_cars:
                 self.session_histories[car_idx] = decoded
 
-    def observe_packet(self, packet_id: int, decoded: dict) -> bool:
+    def observe_packet(self, packet_id: int, decoded: dict, *, replay_speed: float | None = None) -> bool:
         """Update the live lookup and history session identity."""
         if not self.race_tools.ingest(packet_id, decoded):
             return False
         self.agent_season.observe(packet_id, decoded)
         if packet_id in (1, 6):
             self.agent_telemetry.observe(decoded)
+        if packet_id in (1, 2, 3, 10):
+            self._update_radio_recovery(packet_id, decoded, allow_rewind_prompt=replay_speed is None)
+        if (self._agent_identity == self.agent_season.identity and self._active_agent_season is not None
+                and self._active_agent_season == self.agent_season.season):
+            playback_speed = 1.0 if replay_speed is None else replay_speed
+            self.dispatch_manager.strategy.observe_deployment(packet_id, decoded, playback_speed)
+        else:
+            self.dispatch_manager.strategy.stop_deployment()
         return True
+
+    def _update_radio_recovery(self, packet_id: int, packet: dict, *, allow_rewind_prompt: bool) -> None:
+        """Use accepted live or replay telemetry to update radio recovery state."""
+        identity = self.agent_season.identity
+        if identity is None:
+            return
+        engineer = self.dispatch_manager.race_engineer
+        if identity != self._recovery_identity:
+            self._recovery_identity = identity
+            engineer.reset_radio_recovery()
+
+        player = packet.get("m_playerCarIndex", 255)
+        if packet_id == 3:
+            code = packet.get("m_eventStringCode")
+            if code == "FLBK":
+                engineer.reset_radio_recovery()
+            elif (code == "RTMT" and player != 255 and packet.get("vehicleIdx") == player
+                  and packet.get("reason") in (1, 3, 8)):
+                engineer.enter_retirement_standby()
+            return
+        if packet_id == 2:
+            laps = packet.get("m_lapData", [])
+            if 0 <= player < len(laps) and laps[player].get("m_resultStatus") in (4, 7):
+                engineer.enter_retirement_standby()
+        if allow_rewind_prompt:
+            engineer.update_front_wing_rewind(self.race_tools.front_wing_rewind())
 
     async def sync_agent_network(self) -> None:
         """Start agents once the current car's rules and session context are available."""
@@ -199,18 +233,18 @@ class TelemetryServer:
         if not self.agents_enabled:
             print("Agents disabled — running in telemetry-only mode")
 
-        if self.agents_enabled and os.getenv("RACE_VOICE_ENABLED", "").strip().lower() in ("1", "true", "on"):
-            try:
-                from telemetry_server.voice_io import VoiceIO
-            except ImportError:
-                self._voice_message = "Install the voice requirements"
-                LOGGER.warning("Voice unavailable. Install requirements-voice.txt.", exc_info=True)
-            else:
-                self.voice_io = VoiceIO(self.dispatch_manager.race_engineer, asyncio.get_running_loop())
-                self.voice_io.start()
         try:
             print(f"Starting WebSocket server on ws://{WS_HOST}:{WS_PORT}")
             async with self.websocket_server.serve():
+                if self.agents_enabled and os.getenv("RACE_VOICE_ENABLED", "").strip().lower() in ("1", "true", "on"):
+                    try:
+                        from telemetry_server.voice_io import VoiceIO
+                    except ImportError:
+                        self._voice_message = "Install the voice requirements"
+                        LOGGER.warning("Voice unavailable. Install requirements-voice.txt.", exc_info=True)
+                    else:
+                        self.voice_io = VoiceIO(self.dispatch_manager.race_engineer, asyncio.get_running_loop())
+                        self.voice_io.start()
                 if args.replay:
                     speed_str = args.speed.rstrip("x")
                     try:
